@@ -13,6 +13,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(
         self,
         q,
@@ -53,25 +54,9 @@ class Challenge(ChallengeBase):
         assert output.dtype == torch.bfloat16
         assert lse.shape == (total_q, num_qo_heads)
         assert lse.dtype == torch.float32
-        result = self._trace_reference(
-            q=q,
-            k_cache=k_cache,
-            v_cache=v_cache,
-            qo_indptr=qo_indptr,
-            kv_indptr=kv_indptr,
-            kv_indices=kv_indices,
-            kv_last_page_len=kv_last_page_len,
-            sm_scale=sm_scale,
-        )
-        output.copy_(result[0])
-        lse.copy_(result[1])
 
-    @torch.no_grad()
-    def _trace_reference(
-        self, q, k_cache, v_cache, qo_indptr, kv_indptr, kv_indices, kv_last_page_len, sm_scale
-    ):
-        output = q.new_zeros((*q.shape[:2], v_cache.shape[-1]))
-        lse = torch.full(q.shape[:2], -torch.inf, device=q.device, dtype=torch.float32)
+        output.zero_()
+        lse.fill_(-torch.inf)
         offsets = kv_indptr.tolist()
         queries = qo_indptr.tolist()
         last_lengths = kv_last_page_len.tolist()
@@ -103,7 +88,6 @@ class Challenge(ChallengeBase):
                 weights = scores.softmax(-1)
                 weights = weights.masked_fill(mask.all(-1, keepdim=True), 0)
                 output[chunk_start:chunk_end] = (weights @ other).transpose(0, 1)
-        return output, lse
 
     def get_solve_signature(self):
         return {

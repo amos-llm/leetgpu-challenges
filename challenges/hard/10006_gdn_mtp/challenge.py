@@ -14,6 +14,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(
         self,
         q,
@@ -58,44 +59,7 @@ class Challenge(ChallengeBase):
         assert output.dtype == torch.bfloat16
         assert final_state.shape == (pool_size, num_v_heads, head_size, head_size)
         assert final_state.dtype == torch.float32
-        result = self._trace_reference(
-            q=q,
-            k=k,
-            v=v,
-            initial_state=initial_state,
-            initial_state_indices=initial_state_indices,
-            A_log=A_log,
-            a=a,
-            dt_bias=dt_bias,
-            b=b,
-            scale=scale,
-        )
-        output.copy_(result[0])
-        final_state.copy_(result[1])
 
-    def _matmul(self, a: torch.Tensor, b: torch.Tensor):
-        return a.float() @ b.float()
-
-    @torch.no_grad()
-    def _trace_reference(
-        self,
-        q,
-        k,
-        v,
-        initial_state,
-        initial_state_indices,
-        A_log,
-        a,
-        dt_bias,
-        b,
-        scale,
-        intermediate_states_buffer=None,
-    ):
-        B, T, num_q_heads, head_size = q.shape
-        _, _, num_k_heads, _ = k.shape
-        _, _, num_v_heads, _ = v.shape
-        _ = initial_state.shape[0]
-        device = q.device
         if scale is None or scale == 0.0:
             scale = 1.0 / math.sqrt(head_size)
         x = a.float() + dt_bias.float()
@@ -103,12 +67,10 @@ class Challenge(ChallengeBase):
         beta = torch.sigmoid(b.float())
         q_exp = q.repeat_interleave(num_v_heads // num_q_heads, dim=2)
         k_exp = k.repeat_interleave(num_v_heads // num_k_heads, dim=2)
-        output = torch.zeros((B, T, num_v_heads, head_size), dtype=torch.bfloat16, device=device)
-        cache_intermediate = intermediate_states_buffer is not None
-        for b_idx in range(B):
+        for b_idx in range(batch_size):
             state_idx = int(initial_state_indices[b_idx].item())
             state_HVK = initial_state[state_idx].clone().float().transpose(-1, -2)
-            for t in range(T):
+            for t in range(seq_len):
                 q_HK = q_exp[b_idx, t].float()
                 k_HK = k_exp[b_idx, t].float()
                 v_HV = v[b_idx, t].float()
@@ -129,10 +91,7 @@ class Challenge(ChallengeBase):
                     h_state = old_state - state_remove + state_update
                     output[b_idx, t, h_idx] = (scale * (q_h @ h_state)).to(torch.bfloat16)
                     state_HVK[h_idx] = h_state
-                if cache_intermediate:
-                    intermediate_states_buffer[state_idx, t] = state_HVK.transpose(-1, -2)
-        final_state = initial_state.clone()
-        return (output, final_state)
+        final_state.copy_(initial_state)
 
     def get_solve_signature(self):
         return {

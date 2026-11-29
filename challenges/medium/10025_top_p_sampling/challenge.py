@@ -21,13 +21,9 @@ class Challenge(ChallengeBase):
         assert uniform_samples.dtype == torch.float32
         assert samples.shape == (batch_size,)
         assert samples.dtype == torch.int64
-        result = self._trace_reference(probs=probs, top_p=top_p, uniform_samples=uniform_samples)
-        samples.copy_(result)
 
-    def _trace_reference(self, probs, top_p, uniform_samples):
         weights, token_ids = probs.sort(dim=-1, descending=True, stable=True)
         cdf = weights.cumsum(dim=-1, dtype=torch.float64)
-        vocab_size = probs.shape[-1]
         nonzero = (weights > 0).sum(dim=-1, keepdim=True)
         limit = torch.full_like(nonzero, vocab_size)
         kept = torch.minimum(nonzero, limit)
@@ -41,7 +37,7 @@ class Challenge(ChallengeBase):
         target = uniform_samples[:, None].double() * mass
         draw = (cdf <= target).sum(dim=-1, keepdim=True)
         draw = torch.minimum(draw, kept - 1)
-        return token_ids.gather(1, draw).squeeze(1)
+        samples.copy_(token_ids.gather(1, draw).squeeze(1))
 
     def get_solve_signature(self):
         return {

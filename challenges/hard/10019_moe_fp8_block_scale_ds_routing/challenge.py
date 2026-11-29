@@ -13,6 +13,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(
         self,
         routing_logits,
@@ -65,42 +66,7 @@ class Challenge(ChallengeBase):
         assert gemm2_weights_scale.dtype == torch.float32
         assert output.shape == (seq_len, hidden_size)
         assert output.dtype == torch.bfloat16
-        result = self._trace_reference(
-            routing_logits=routing_logits,
-            routing_bias=routing_bias,
-            hidden_states=hidden_states,
-            hidden_states_scale=hidden_states_scale,
-            gemm1_weights=gemm1_weights,
-            gemm1_weights_scale=gemm1_weights_scale,
-            gemm2_weights=gemm2_weights,
-            gemm2_weights_scale=gemm2_weights_scale,
-            local_expert_offset=local_expert_offset,
-            routed_scaling_factor=routed_scaling_factor,
-            top_k=top_k,
-            num_groups=num_groups,
-            groups_per_token=groups_per_token,
-        )
-        output.copy_(result)
 
-    @torch.no_grad()
-    def _trace_reference(
-        self,
-        routing_logits,
-        routing_bias,
-        hidden_states,
-        hidden_states_scale,
-        gemm1_weights,
-        gemm1_weights_scale,
-        gemm2_weights,
-        gemm2_weights_scale,
-        local_expert_offset,
-        routed_scaling_factor,
-        top_k,
-        num_groups,
-        groups_per_token,
-    ):
-        seq_len, hidden_size = hidden_states.shape
-        intermediate_size = gemm2_weights.shape[-1]
         tokens = hidden_states.float().view(seq_len, hidden_size // 128, 128)
         tokens = (tokens * hidden_states_scale.T.unsqueeze(-1)).reshape(seq_len, hidden_size)
         base = routing_logits.float().sigmoid()
@@ -118,7 +84,7 @@ class Challenge(ChallengeBase):
         weights = base.gather(1, experts)
         weights = weights / weights.sum(-1, keepdim=True).clamp_min(1e-20)
         weights = weights * routed_scaling_factor
-        output = torch.zeros_like(tokens)
+        accumulated = torch.zeros_like(tokens)
         for local in range(gemm1_weights.shape[0]):
             token_ids, ranks = torch.nonzero(experts == local + local_expert_offset, as_tuple=True)
             if token_ids.numel() == 0:
@@ -133,8 +99,8 @@ class Challenge(ChallengeBase):
                 activated
                 @ self._dequant_weights(gemm2_weights[local], gemm2_weights_scale[local]).T
             )
-            output.index_add_(0, token_ids, value * weights[token_ids, ranks, None])
-        return output.to(torch.bfloat16)
+            accumulated.index_add_(0, token_ids, value * weights[token_ids, ranks, None])
+        output.copy_(accumulated)
 
     def _dequant_weights(self, weights, scales):
         rows, cols = weights.shape

@@ -13,6 +13,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(
         self,
         routing_logits,
@@ -57,37 +58,12 @@ class Challenge(ChallengeBase):
         assert gemm2_weights_scale.dtype == torch.float32
         assert output.shape == (seq_len, hidden_size)
         assert output.dtype == torch.bfloat16
-        result = self._trace_reference(
-            routing_logits=routing_logits,
-            hidden_states=hidden_states,
-            hidden_states_scale=hidden_states_scale,
-            gemm1_weights=gemm1_weights,
-            gemm1_weights_scale=gemm1_weights_scale,
-            gemm2_weights=gemm2_weights,
-            gemm2_weights_scale=gemm2_weights_scale,
-            top_k=top_k,
-        )
-        output.copy_(result)
 
-    @torch.no_grad()
-    def _trace_reference(
-        self,
-        routing_logits,
-        hidden_states,
-        hidden_states_scale,
-        gemm1_weights,
-        gemm1_weights_scale,
-        gemm2_weights,
-        gemm2_weights_scale,
-        top_k,
-    ):
-        seq_len, hidden_size = hidden_states.shape
-        intermediate_size = gemm2_weights.shape[-1]
         tokens = hidden_states.float().view(seq_len, hidden_size // 128, 128)
         tokens = (tokens * hidden_states_scale.T.unsqueeze(-1)).reshape(seq_len, hidden_size)
         scores, experts = routing_logits.float().topk(top_k, dim=-1)
         weights = scores.softmax(-1)
-        output = torch.zeros_like(tokens)
+        accumulated = torch.zeros_like(tokens)
         for local in range(gemm1_weights.shape[0]):
             token_ids, ranks = torch.nonzero(experts == local, as_tuple=True)
             if token_ids.numel() == 0:
@@ -102,8 +78,8 @@ class Challenge(ChallengeBase):
                 activated
                 @ self._dequant_weights(gemm2_weights[local], gemm2_weights_scale[local]).T
             )
-            output.index_add_(0, token_ids, value * weights[token_ids, ranks, None])
-        return output.to(torch.bfloat16)
+            accumulated.index_add_(0, token_ids, value * weights[token_ids, ranks, None])
+        output.copy_(accumulated)
 
     def _dequant_weights(self, weights, scales):
         rows, cols = weights.shape

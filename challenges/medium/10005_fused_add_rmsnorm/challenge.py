@@ -12,6 +12,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(self, hidden_states, residual, weight, output, batch_size, hidden_size):
         assert hidden_states.shape == (batch_size, hidden_size)
         assert hidden_states.dtype == torch.bfloat16
@@ -21,19 +22,12 @@ class Challenge(ChallengeBase):
         assert weight.dtype == torch.bfloat16
         assert output.shape == (batch_size, hidden_size)
         assert output.dtype == torch.bfloat16
-        result = self._trace_reference(
-            hidden_states=hidden_states, residual=residual, weight=weight
-        )
-        output.copy_(result)
 
-    @torch.no_grad()
-    def _trace_reference(self, hidden_states, residual, weight):
-        _, _ = hidden_states.shape
         EPS = 1e-06
         x = hidden_states.to(torch.float32) + residual.to(torch.float32)
         inv_rms = torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + EPS)
         y = x * inv_rms * weight.to(torch.float32)
-        return y.to(hidden_states.dtype)
+        output.copy_(y)
 
     def get_solve_signature(self):
         return {

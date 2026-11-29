@@ -14,6 +14,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(
         self,
         q,
@@ -58,31 +59,8 @@ class Challenge(ChallengeBase):
         assert output.dtype == torch.bfloat16
         assert new_state.shape == (num_seqs, num_v_heads, head_size, head_size)
         assert new_state.dtype == torch.float32
-        result = self._trace_reference(
-            q=q,
-            k=k,
-            v=v,
-            state=state,
-            A_log=A_log,
-            a=a,
-            dt_bias=dt_bias,
-            b=b,
-            cu_seqlens=cu_seqlens,
-            scale=scale,
-        )
-        output.copy_(result[0])
-        new_state.copy_(result[1])
 
-    def _matmul(self, a: torch.Tensor, b: torch.Tensor):
-        return a.float() @ b.float()
-
-    @torch.no_grad()
-    def _trace_reference(self, q, k, v, state, A_log, a, dt_bias, b, cu_seqlens, scale):
-        total_seq_len, num_q_heads, head_size = q.shape
-        num_v_heads = v.shape[1]
-        num_k_heads = k.shape[1]
         num_sab_heads = max(num_q_heads, num_v_heads)
-        num_seqs = cu_seqlens.size(0) - 1
         device = q.device
         if scale is None or scale == 0.0:
             scale = 1.0 / math.sqrt(head_size)
@@ -91,12 +69,8 @@ class Challenge(ChallengeBase):
         beta = torch.sigmoid(b.float())
         q_exp = q.repeat_interleave(num_v_heads // num_q_heads, dim=1)
         k_exp = k.repeat_interleave(num_v_heads // num_k_heads, dim=1)
-        output = torch.zeros(
-            (total_seq_len, num_sab_heads, head_size), dtype=torch.bfloat16, device=device
-        )
-        new_state = torch.zeros(
-            (num_seqs, num_sab_heads, head_size, head_size), dtype=torch.float32, device=device
-        )
+        output.zero_()
+        new_state.zero_()
         for seq_idx in range(num_seqs):
             seq_start = int(cu_seqlens[seq_idx].item())
             seq_end = int(cu_seqlens[seq_idx + 1].item())
@@ -125,7 +99,9 @@ class Challenge(ChallengeBase):
                 o_H1V = scale * self._matmul(q_H1K, state_HKV)
                 output[t] = o_H1V.squeeze(1).to(torch.bfloat16)
             new_state[seq_idx] = state_HKV.transpose(-1, -2)
-        return (output, new_state)
+
+    def _matmul(self, a: torch.Tensor, b: torch.Tensor):
+        return a.float() @ b.float()
 
     def get_solve_signature(self):
         return {

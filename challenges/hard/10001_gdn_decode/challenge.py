@@ -13,6 +13,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(
         self,
         q,
@@ -53,25 +54,19 @@ class Challenge(ChallengeBase):
         assert output.dtype == torch.bfloat16
         assert new_state.shape == (batch_size, num_v_heads, head_size, head_size)
         assert new_state.dtype == torch.float32
-        result = self._trace_reference(
-            q=q, k=k, v=v, state=state, A_log=A_log, a=a, dt_bias=dt_bias, b=b, scale=scale
-        )
-        output.copy_(result[0])
-        new_state.copy_(result[1])
 
-    @torch.no_grad()
-    def _trace_reference(self, q, k, v, state, A_log, a, dt_bias, b, scale):
         group = v.shape[2] // q.shape[2]
-        q = q[:, 0].float().repeat_interleave(group, dim=1)
-        k = k[:, 0].float().repeat_interleave(group, dim=1)
+        queries = q[:, 0].float().repeat_interleave(group, dim=1)
+        keys = k[:, 0].float().repeat_interleave(group, dim=1)
         decay = torch.exp(-A_log.exp() * torch.nn.functional.softplus(a[:, 0].float() + dt_bias))
         beta = b[:, 0].float().sigmoid()
         decayed = state * decay[..., None, None]
-        predicted = (decayed * k.unsqueeze(-2)).sum(dim=-1)
+        predicted = (decayed * keys.unsqueeze(-2)).sum(dim=-1)
         delta = beta.unsqueeze(-1) * (v[:, 0].float() - predicted)
-        updated = decayed + delta.unsqueeze(-1) * k.unsqueeze(-2)
-        output = (updated * q.unsqueeze(-2)).sum(dim=-1) * (scale or q.shape[-1] ** -0.5)
-        return output[:, None].to(v.dtype), updated
+        updated = decayed + delta.unsqueeze(-1) * keys.unsqueeze(-2)
+        decoded = (updated * queries.unsqueeze(-2)).sum(dim=-1) * (scale or q.shape[-1] ** -0.5)
+        output.copy_(decoded[:, None])
+        new_state.copy_(updated)
 
     def get_solve_signature(self):
         return {

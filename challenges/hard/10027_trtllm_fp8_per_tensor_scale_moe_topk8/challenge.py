@@ -13,6 +13,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(
         self,
         routing_logits,
@@ -45,28 +46,7 @@ class Challenge(ChallengeBase):
         assert output2_scales_scalar.dtype == torch.float32
         assert output.shape == (seq_len, hidden_size)
         assert output.dtype == torch.bfloat16
-        result = self._trace_reference(
-            routing_logits=routing_logits,
-            hidden_states=hidden_states,
-            gemm1_weights=gemm1_weights,
-            output1_scales_scalar=output1_scales_scalar,
-            output1_scales_gate_scalar=output1_scales_gate_scalar,
-            gemm2_weights=gemm2_weights,
-            output2_scales_scalar=output2_scales_scalar,
-        )
-        output.copy_(result)
 
-    @torch.no_grad()
-    def _trace_reference(
-        self,
-        routing_logits: torch.Tensor,
-        hidden_states: torch.Tensor,
-        gemm1_weights: torch.Tensor,
-        output1_scales_scalar: torch.Tensor,
-        output1_scales_gate_scalar: torch.Tensor,
-        gemm2_weights: torch.Tensor,
-        output2_scales_scalar: torch.Tensor,
-    ):
         E = 128
         H = 2048
         expert_intermediate_size = 768
@@ -79,7 +59,7 @@ class Challenge(ChallengeBase):
         probs = torch.zeros(T, E, dtype=torch.float32, device=device)
         probs.scatter_(1, topk_idx, probs_topk)
         hs_f32 = hidden_states.to(torch.float32)
-        output = torch.zeros(T, H, dtype=torch.float32, device=device)
+        accumulated = torch.zeros(T, H, dtype=torch.float32, device=device)
         for e in range(E):
             tok_mask = (topk_idx == e).any(dim=1)
             if not tok_mask.any():
@@ -92,8 +72,8 @@ class Challenge(ChallengeBase):
             c = torch.nn.functional.silu(gate) * act
             o = c @ gemm2_weights[e].float().t() * output2_scales_scalar[e]
             w_tok = probs[tok_idx][:, e]
-            output.index_add_(0, tok_idx, o * w_tok.unsqueeze(1))
-        return output.to(torch.bfloat16)
+            accumulated.index_add_(0, tok_idx, o * w_tok.unsqueeze(1))
+        output.copy_(accumulated)
 
     def get_solve_signature(self):
         return {

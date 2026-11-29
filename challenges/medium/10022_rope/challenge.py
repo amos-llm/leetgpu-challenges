@@ -12,6 +12,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(
         self,
         q,
@@ -39,17 +40,7 @@ class Challenge(ChallengeBase):
         assert q_out.dtype == torch.bfloat16
         assert k_out.shape == (num_tokens, num_kv_heads, head_size)
         assert k_out.dtype == torch.bfloat16
-        result = self._trace_reference(q=q, k=k, cos_sin_cache=cos_sin_cache, positions=positions)
-        q_out.copy_(result[0])
-        k_out.copy_(result[1])
 
-    @torch.no_grad()
-    def _trace_reference(self, q, k, cos_sin_cache, positions):
-        head_size = 128
-        rotary_dim = 64
-        num_tokens = q.shape[0]
-        assert q.shape[-1] == head_size
-        assert cos_sin_cache.shape[-1] == rotary_dim
         cos_sin = cos_sin_cache[positions]
         cos, sin = cos_sin.chunk(2, dim=-1)
 
@@ -68,15 +59,14 @@ class Challenge(ChallengeBase):
         q_rot = q_3d[..., :rotary_dim]
         q_pass = q_3d[..., rotary_dim:]
         q_rot = apply_rotary_emb_neox(q_rot, cos, sin)
-        q_out = torch.cat((q_rot, q_pass), dim=-1).reshape(q_shape).to(q.dtype)
+        q_out.copy_(torch.cat((q_rot, q_pass), dim=-1).reshape(q_shape))
         k_f32 = k.to(torch.float32)
         k_shape = k_f32.shape
         k_3d = k_f32.view(num_tokens, -1, head_size)
         k_rot = k_3d[..., :rotary_dim]
         k_pass = k_3d[..., rotary_dim:]
         k_rot = apply_rotary_emb_neox(k_rot, cos, sin)
-        k_out = torch.cat((k_rot, k_pass), dim=-1).reshape(k_shape).to(k.dtype)
-        return (q_out, k_out)
+        k_out.copy_(torch.cat((k_rot, k_pass), dim=-1).reshape(k_shape))
 
     def get_solve_signature(self):
         return {

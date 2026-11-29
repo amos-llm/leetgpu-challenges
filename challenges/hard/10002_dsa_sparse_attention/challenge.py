@@ -13,6 +13,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(
         self,
         q_nope,
@@ -45,19 +46,7 @@ class Challenge(ChallengeBase):
         assert output.dtype == torch.bfloat16
         assert lse.shape == (num_tokens, num_qo_heads)
         assert lse.dtype == torch.float32
-        result = self._trace_reference(
-            q_nope=q_nope,
-            q_pe=q_pe,
-            ckv_cache=ckv_cache,
-            kpe_cache=kpe_cache,
-            sparse_indices=sparse_indices,
-            sm_scale=sm_scale,
-        )
-        output.copy_(result[0])
-        lse.copy_(result[1])
 
-    @torch.no_grad()
-    def _trace_reference(self, q_nope, q_pe, ckv_cache, kpe_cache, sparse_indices, sm_scale):
         valid = sparse_indices != -1
         slots = sparse_indices.clamp_min(0).long()
         ckv = ckv_cache.flatten(0, 1)[slots].float()
@@ -66,7 +55,8 @@ class Challenge(ChallengeBase):
         logits = (logits * sm_scale).masked_fill(~valid[:, None, :], -torch.inf)
         has_keys = valid.any(dim=-1)[:, None, None]
         weights = logits.masked_fill(~has_keys, 0).softmax(dim=-1).masked_fill(~has_keys, 0)
-        return (weights @ ckv).to(q_nope.dtype), logits.logsumexp(dim=-1) / math.log(2.0)
+        output.copy_(weights @ ckv)
+        lse.copy_(logits.logsumexp(dim=-1) / math.log(2.0))
 
     def get_solve_signature(self):
         return {

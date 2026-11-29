@@ -19,12 +19,8 @@ class Challenge(ChallengeBase):
         assert B.dtype == torch.float16
         assert C.shape == (M, N)
         assert C.dtype == torch.float16
-        result = self._trace_reference(A=A, B=B)
-        C.copy_(result)
 
-    def _trace_reference(self, A, B):
-        C = torch.matmul(A, B.T)
-        return C
+        C.copy_(torch.matmul(A, B.T))
 
     def get_solve_signature(self):
         return {

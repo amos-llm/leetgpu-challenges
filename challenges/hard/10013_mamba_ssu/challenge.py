@@ -13,6 +13,7 @@ class Challenge(ChallengeBase):
     num_gpus = 1
     access_tier = "free"
 
+    @torch.no_grad()
     def reference_impl(
         self,
         state,
@@ -55,24 +56,7 @@ class Challenge(ChallengeBase):
         assert output.dtype == torch.bfloat16
         assert new_state.shape == (state_cache_size, nheads, head_dim, dstate)
         assert new_state.dtype == torch.bfloat16
-        result = self._trace_reference(
-            state=state,
-            x=x,
-            dt=dt,
-            A=A,
-            B=B,
-            C=C,
-            D=D,
-            dt_bias=dt_bias,
-            state_batch_indices=state_batch_indices,
-        )
-        output.copy_(result[0])
-        new_state.copy_(result[1])
 
-    @torch.no_grad()
-    def _trace_reference(self, state, x, dt, A, B, C, D, dt_bias, state_batch_indices):
-        batch, nheads, head_dim = x.shape
-        ngroups, _ = (B.shape[1], B.shape[2])
         ratio = nheads // ngroups
         dt_f = F.softplus(dt.float() + dt_bias.float())
         dA = torch.exp(A.float().unsqueeze(0) * dt_f.unsqueeze(-1))
@@ -80,9 +64,9 @@ class Challenge(ChallengeBase):
         C_exp = C.float().repeat_interleave(ratio, dim=1)
         dt_x = dt_f * x.float()
         dB_x = dt_x.unsqueeze(-1) * B_exp.unsqueeze(-2)
-        new_state = state.clone()
-        output = torch.zeros(batch, nheads, head_dim, dtype=torch.float32, device=x.device)
-        for b in range(batch):
+        new_state.copy_(state)
+        output.zero_()
+        for b in range(batch_size):
             slot = int(state_batch_indices[b])
             if slot < 0:
                 continue
@@ -92,7 +76,6 @@ class Challenge(ChallengeBase):
             y = (s * C_exp[b].unsqueeze(-2)).sum(-1)
             y = y + x[b].float() * D.float()
             output[b] = y
-        return (output.to(x.dtype), new_state)
 
     def get_solve_signature(self):
         return {
