@@ -1,0 +1,65 @@
+<p>Inference FP16 GEMM from FlashInfer Trace. This challenge covers 36 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Compute <code>C = A @ B.T</code>. Accumulate each dot product in FP32 and store the result as FP16.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>A</code> float16 <code>[M, K]</code>. Left matrix operand.</li>
+  <li><code>B</code> float16 <code>[N, K]</code>. Right matrix operand (transposed in the matmul).</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>C</code> float16 <code>[M, N]</code>. Output matrix C = A @ B.T.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>M</code> = 1, <code>K</code> = 2,048, <code>N</code> = 128. Use the first rows of A and B with prefixes [2, &minus;1], [3, 4], and [&minus;2, 1], respectively. All other values are zero. C starts with [2, &minus;5].</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li>Performance is measured with <code>M</code> = 1,024, <code>K</code> = 3,584, <code>N</code> = 37,888.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n10240_k8192.json"><code>gemm_n10240_k8192</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n128_k2048.json"><code>gemm_n128_k2048</code></a>. Workload <code>cc2cb35a-bf2c-4a51-a82a-5a762b17e07b</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n16384_k2048.json"><code>gemm_n16384_k2048</code></a>. Workload <code>46cdb071-9248-43ff-9d73-bfb826f99342</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n16384_k3072.json"><code>gemm_n16384_k3072</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n2048_k2048.json"><code>gemm_n2048_k2048</code></a>. Workload <code>d00f0dc1-1e57-4f09-88c5-6ea4be9447fc</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n2048_k4096.json"><code>gemm_n2048_k4096</code></a>. Workload <code>e5931dc39ece4669b866483e6e2d6773</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n2048_k5376.json"><code>gemm_n2048_k5376</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n2048_k8192.json"><code>gemm_n2048_k8192</code></a>. Workload <code>3ff729a7-9620-4914-872b-bcd59b73b850</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n21504_k5376.json"><code>gemm_n21504_k5376</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n256_k3072.json"><code>gemm_n256_k3072</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n256_k7168.json"><code>gemm_n256_k7168</code></a>. Workload <code>d09b28b7-50a8-4382-a383-7aaf36de1087</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n28672_k4096.json"><code>gemm_n28672_k4096</code></a>. Workload <code>d7d2b46a-3430-472e-87bd-c5da54f4a024</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n3072_k2048.json"><code>gemm_n3072_k2048</code></a>. Workload <code>9a43b59c-66b6-46af-8e71-a76a3f70e39c</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n3072_k3072.json"><code>gemm_n3072_k3072</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n3072_k6144.json"><code>gemm_n3072_k6144</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n3072_k8192.json"><code>gemm_n3072_k8192</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n34816_k5120.json"><code>gemm_n34816_k5120</code></a>. Workload <code>0b07ece6-c647-458a-9ea3-6c2e7960a8f5</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n3584_k18944.json"><code>gemm_n3584_k18944</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n3584_k3584.json"><code>gemm_n3584_k3584</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n37888_k3584.json"><code>gemm_n37888_k3584</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n4096_k14336.json"><code>gemm_n4096_k14336</code></a>. Workload <code>f1aa41cb-1eb1-4afa-86b2-a6cdd98b7638</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n4096_k4096.json"><code>gemm_n4096_k4096</code></a>. Workload <code>da2a2234-f5e9-4332-b62d-39865128153c</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n4096_k5376.json"><code>gemm_n4096_k5376</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n4608_k3584.json"><code>gemm_n4608_k3584</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n5120_k17408.json"><code>gemm_n5120_k17408</code></a>. Workload <code>b09aaa64-1b27-4570-9b6c-a563f52f6f07</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n5120_k2048.json"><code>gemm_n5120_k2048</code></a>. Workload <code>e23cf1f3-9437-4a46-8fce-f4e286db5178</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n5120_k3072.json"><code>gemm_n5120_k3072</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n5120_k5120.json"><code>gemm_n5120_k5120</code></a>. Workload <code>a9de4de4-83e8-442f-91da-e35410893ae4</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n5376_k21504.json"><code>gemm_n5376_k21504</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n5376_k4096.json"><code>gemm_n5376_k4096</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n57344_k8192.json"><code>gemm_n57344_k8192</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n6144_k4096.json"><code>gemm_n6144_k4096</code></a>. Workload <code>35af8dd3-037e-4d78-ba39-61795bc40112</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n7168_k5120.json"><code>gemm_n7168_k5120</code></a>. Workload <code>3cc93091-119c-4488-9bfe-5c8a0cceeb3e</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n8192_k28672.json"><code>gemm_n8192_k28672</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n8192_k3072.json"><code>gemm_n8192_k3072</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gemm/gemm_n8192_k8192.json"><code>gemm_n8192_k8192</code></a>.</li>
+</ul>

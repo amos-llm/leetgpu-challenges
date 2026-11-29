@@ -1,0 +1,46 @@
+<p>FP8 Block Scaled MoE with DeepSeek Routing from FlashInfer Trace. This challenge covers 2 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Route tokens according to the definition's top-k rule and expert weights. Apply the supplied FP8 scales, compute the fused gate and up projections, apply SwiGLU, and accumulate the routed down projections. For expert parallel workloads, only local experts contribute. Rank by sigmoid(logits) plus bias. When grouped, rank groups by the sum of their two leading scores and select the top groups before selecting experts. Normalize the selected sigmoid scores before applying the routed scaling factor.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>routing_logits</code> float32 <code>[seq_len, num_experts]</code>. Router logits.</li>
+  <li><code>routing_bias</code> bfloat16 <code>[num_experts]</code>. Routing bias added to sigmoid scores.</li>
+  <li><code>hidden_states</code> float8_e4m3fn <code>[seq_len, hidden_size]</code>. Input hidden states (FP8 block-scale quantized).</li>
+  <li><code>hidden_states_scale</code> float32 <code>[num_hidden_blocks, seq_len]</code>. Block scales for hidden_states, shape [num_hidden_blocks, seq_len] (transposed).</li>
+  <li><code>gemm1_weights</code> float8_e4m3fn <code>[num_local_experts, gemm1_out_size, hidden_size]</code>. FC1 weights (gate+up), FP8 block-scale.</li>
+  <li><code>gemm1_weights_scale</code> float32 <code>[num_local_experts, num_gemm1_out_blocks, num_hidden_blocks]</code>. Block scales for gemm1_weights.</li>
+  <li><code>gemm2_weights</code> float8_e4m3fn <code>[num_local_experts, hidden_size, intermediate_size]</code>. FC2 weights (down), FP8 block-scale.</li>
+  <li><code>gemm2_weights_scale</code> float32 <code>[num_local_experts, num_hidden_blocks, num_intermediate_blocks]</code>. Block scales for gemm2_weights.</li>
+  <li><code>local_expert_offset</code> int32 <code>scalar</code>. Offset of local experts in global expert space (0, 48, 96, ... for each EP rank).</li>
+  <li><code>routed_scaling_factor</code> float32 <code>scalar</code>. Scaling factor for routing weights.</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[seq_len, hidden_size]</code>. Final MoE output tensor.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>seq_len</code> = 1, <code>num_experts</code> = 256, <code>num_local_experts</code> = 32, <code>num_groups</code> = 8, <code>groups_per_token</code> = 4. With zero activations and zero state or expert weights, the outputs are zero.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>hidden_size</code> = 7,168.</li>
+  <li><code>num_hidden_blocks</code> = 56.</li>
+  <li><code>gemm1_out_size</code> = 4,096.</li>
+  <li><code>num_gemm1_out_blocks</code> = 32.</li>
+  <li><code>intermediate_size</code> = 2,048.</li>
+  <li><code>num_intermediate_blocks</code> = 16.</li>
+  <li><code>top_k</code> = 8.</li>
+  <li>Performance is measured with <code>seq_len</code> = 64, <code>num_experts</code> = 384, <code>num_local_experts</code> = 48, <code>num_groups</code> = 1, <code>groups_per_token</code> = 1, <code>local_expert_offset</code> = 0, <code>routed_scaling_factor</code> = 2.5.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/moe/moe_fp8_block_scale_ds_routing_topk8_ng1_kg1_e48_h7168_i2048.json"><code>moe_fp8_block_scale_ds_routing_topk8_ng1_kg1_e48_h7168_i2048</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/moe/moe_fp8_block_scale_ds_routing_topk8_ng8_kg4_e32_h7168_i2048.json"><code>moe_fp8_block_scale_ds_routing_topk8_ng8_kg4_e32_h7168_i2048</code></a>. Workload <code>5eadab1e-a0e3-4966-b0fd-1115cd77497c</code>.</li>
+</ul>

@@ -1,0 +1,43 @@
+<p>Gated DeltaNet Ragged Prefill from FlashInfer Trace. This challenge covers 3 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Use <code>g = exp(-exp(A_log) * softplus(a + dt_bias))</code> and <code>beta = sigmoid(b)</code>. Decay the state, predict the value by contracting the key with the decayed state, and apply the beta-weighted outer product of the residual and key. Contract the updated state with the query and apply the scale. Query and key heads are repeated across contiguous groups of value heads.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>q</code> bfloat16 <code>[total_seq_len, num_q_heads, head_size]</code>. Query tensor.</li>
+  <li><code>k</code> bfloat16 <code>[total_seq_len, num_k_heads, head_size]</code>. Key tensor.</li>
+  <li><code>v</code> bfloat16 <code>[total_seq_len, num_v_heads, head_size]</code>. Value tensor.</li>
+  <li><code>state</code> float32 <code>[num_seqs, num_v_heads, head_size, head_size]</code>. Recurrent state in k-last layout [N, H, V, K].</li>
+  <li><code>A_log</code> float32 <code>[num_v_heads]</code>. Log decay parameter (learnable). Used to compute g = exp(-exp(A_log) * softplus(a + dt_bias)).</li>
+  <li><code>a</code> bfloat16 <code>[total_seq_len, num_v_heads]</code>. Input-dependent decay from projection.</li>
+  <li><code>dt_bias</code> float32 <code>[num_v_heads]</code>. Decay bias (learnable). Added to &#x27;a&#x27; before softplus.</li>
+  <li><code>b</code> bfloat16 <code>[total_seq_len, num_v_heads]</code>. Update gate input from projection. beta = sigmoid(b).</li>
+  <li><code>cu_seqlens</code> int64 <code>[len_cu_seqlens]</code>. Cumulative sequence lengths for variable-length batching.</li>
+  <li><code>scale</code> float32 <code>scalar</code>. Scale factor. Default is 1/sqrt(head_size).</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[total_seq_len, num_v_heads, head_size]</code>. Attention output. Shape follows num_v_heads in GVA mode.</li>
+  <li><code>new_state</code> float32 <code>[num_seqs, num_v_heads, head_size, head_size]</code>. Updated recurrent state in k-last layout [N, H, V, K].</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>total_seq_len</code> = 6, <code>num_q_heads</code> = 4, <code>num_k_heads</code> = 4, <code>num_v_heads</code> = 8, <code>num_seqs</code> = 1, <code>len_cu_seqlens</code> = 2. With zero activations and zero state or expert weights, the outputs are zero.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>head_size</code> = 128.</li>
+  <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
+  <li>Performance is measured with <code>total_seq_len</code> = 1,024, <code>num_q_heads</code> = 16, <code>num_k_heads</code> = 16, <code>num_v_heads</code> = 32, <code>num_seqs</code> = 64, <code>len_cu_seqlens</code> = 65, <code>scale</code> = 0.08838834764831845.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gdn/gdn_prefill_qk16_v32_d128_k_last.json"><code>gdn_prefill_qk16_v32_d128_k_last</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gdn/gdn_prefill_qk4_v8_d128_k_last.json"><code>gdn_prefill_qk4_v8_d128_k_last</code></a>. Workload <code>c5257f65-c411-4dbb-9dc1-ad4abcf00254</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gdn/gdn_prefill_qk8_v16_d128_k_last.json"><code>gdn_prefill_qk8_v16_d128_k_last</code></a>. Workload <code>eef024d1-a305-4d1c-a9cc-1c1de8d67400</code>.</li>
+</ul>

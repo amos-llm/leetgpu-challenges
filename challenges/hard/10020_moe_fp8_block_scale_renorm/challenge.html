@@ -1,0 +1,38 @@
+<p>FP8 Block Scaled MoE with Renormalized Routing from FlashInfer Trace. This challenge covers 3 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Route tokens according to the definition's top-k rule and expert weights. Apply the supplied FP8 scales, compute the fused gate and up projections, apply SwiGLU, and accumulate the routed down projections. For expert parallel workloads, only local experts contribute. Apply softmax over the selected top-k logits to obtain the mixing weights.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>routing_logits</code> bfloat16 <code>[seq_len, num_local_experts]</code>. Router logits.</li>
+  <li><code>hidden_states</code> float8_e4m3fn <code>[seq_len, hidden_size]</code>. Input hidden states (FP8 block-scale quantized).</li>
+  <li><code>hidden_states_scale</code> float32 <code>[num_hidden_blocks, seq_len]</code>. Block scales for hidden_states, shape [num_hidden_blocks, seq_len] (transposed).</li>
+  <li><code>gemm1_weights</code> float8_e4m3fn <code>[num_local_experts, gemm1_out_size, hidden_size]</code>. FC1 weights (gate+up), FP8 block-scale.</li>
+  <li><code>gemm1_weights_scale</code> float32 <code>[num_local_experts, num_gemm1_out_blocks, num_hidden_blocks]</code>. Block scales for gemm1_weights.</li>
+  <li><code>gemm2_weights</code> float8_e4m3fn <code>[num_local_experts, hidden_size, intermediate_size]</code>. FC2 weights (down), FP8 block-scale.</li>
+  <li><code>gemm2_weights_scale</code> float32 <code>[num_local_experts, num_hidden_blocks, num_intermediate_blocks]</code>. Block scales for gemm2_weights.</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[seq_len, hidden_size]</code>. Final MoE output tensor.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>seq_len</code> = 1, <code>hidden_size</code> = 2,048, <code>num_hidden_blocks</code> = 16, <code>gemm1_out_size</code> = 1,024, <code>num_gemm1_out_blocks</code> = 8, <code>intermediate_size</code> = 512, <code>num_intermediate_blocks</code> = 4, <code>top_k</code> = 10. With zero activations and zero state or expert weights, the outputs are zero.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>num_local_experts</code> = 128.</li>
+  <li>Performance is measured with <code>seq_len</code> = 64, <code>hidden_size</code> = 4,096, <code>num_hidden_blocks</code> = 32, <code>gemm1_out_size</code> = 3,072, <code>num_gemm1_out_blocks</code> = 24, <code>intermediate_size</code> = 1,536, <code>num_intermediate_blocks</code> = 12, <code>top_k</code> = 8.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/moe/moe_fp8_block_scale_renorm_topk10_e128_h2048_i512.json"><code>moe_fp8_block_scale_renorm_topk10_e128_h2048_i512</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/moe/moe_fp8_block_scale_renorm_topk8_e128_h2048_i768.json"><code>moe_fp8_block_scale_renorm_topk8_e128_h2048_i768</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/moe/moe_fp8_block_scale_renorm_topk8_e128_h4096_i1536.json"><code>moe_fp8_block_scale_renorm_topk8_e128_h4096_i1536</code></a>.</li>
+</ul>

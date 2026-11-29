@@ -1,0 +1,39 @@
+<p>Latent Attention Ragged Prefill from FlashInfer Trace. This challenge covers 2 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Use the offset arrays to identify each query segment and its associated key and value segment. Align each query segment with the end of the corresponding KV segment and mask future keys. Scale the logits, apply softmax, and accumulate the weighted values. Return the base-2 log-sum-exp of the same logits.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>q</code> bfloat16 <code>[total_q, num_qo_heads, qk_dim]</code>. Query tensor in absorbed MLA form, combining nope and rope components.</li>
+  <li><code>k</code> bfloat16 <code>[total_kv, num_kv_heads, qk_dim]</code>. Key tensor in absorbed MLA form, combining nope and rope components.</li>
+  <li><code>v</code> bfloat16 <code>[total_kv, num_kv_heads, vo_dim]</code>. Value tensor.</li>
+  <li><code>qo_indptr</code> int32 <code>[len_indptr]</code>. Query offsets for each sequence.</li>
+  <li><code>kv_indptr</code> int32 <code>[len_indptr]</code>. Key-value offsets for each sequence.</li>
+  <li><code>sm_scale</code> float32 <code>scalar</code>. Softmax scale. Default is 1/sqrt(qk_dim) = 1/sqrt(192).</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[total_q, num_qo_heads, vo_dim]</code>. Attention output tensor.</li>
+  <li><code>lse</code> float32 <code>[total_q, num_qo_heads]</code>. The 2-based log-sum-exp of attention logits.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>total_q</code> = 1, <code>num_qo_heads</code> = 16, <code>total_kv</code> = 1, <code>num_kv_heads</code> = 16, <code>len_indptr</code> = 2. Set query and cache values to zero. The weighted output is zero. Each finite LSE is log base 2 of the number of valid keys.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>qk_dim</code> = 192.</li>
+  <li><code>vo_dim</code> = 128.</li>
+  <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
+  <li>Performance is measured with <code>total_q</code> = 467, <code>num_qo_heads</code> = 16, <code>total_kv</code> = 12,947, <code>num_kv_heads</code> = 16, <code>len_indptr</code> = 16, <code>sm_scale</code> = 0.08838834764831843.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/mla_ragged/mla_ragged_prefill_causal_h16_qk192_vo128.json"><code>mla_ragged_prefill_causal_h16_qk192_vo128</code></a>. Workload <code>4060705f-5f0f-4c1e-9970-565f861ce13d</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/mla_ragged/mla_ragged_prefill_causal_h8_qk192_vo128.json"><code>mla_ragged_prefill_causal_h8_qk192_vo128</code></a>.</li>
+</ul>

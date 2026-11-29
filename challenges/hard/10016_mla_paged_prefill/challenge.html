@@ -1,0 +1,42 @@
+<p>Latent Attention Paged Prefill from FlashInfer Trace. This challenge covers 2 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Use the per-sequence page offsets and physical page IDs to gather the cache. A last-page length, when present, gives the number of valid slots in that page. Add the latent and positional dot products and use the latent cache vectors as values. Align each query segment with the end of the corresponding KV segment and mask future keys. Scale the logits, apply softmax, and accumulate the weighted values. Return the base-2 log-sum-exp of the same logits.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>q_nope</code> bfloat16 <code>[total_q, num_qo_heads, head_dim_ckv]</code>. Query tensor without positional encoding component.</li>
+  <li><code>q_pe</code> bfloat16 <code>[total_q, num_qo_heads, head_dim_kpe]</code>. Query positional encoding component.</li>
+  <li><code>ckv_cache</code> bfloat16 <code>[num_pages, page_size, head_dim_ckv]</code>. Compressed key-value cache.</li>
+  <li><code>kpe_cache</code> bfloat16 <code>[num_pages, page_size, head_dim_kpe]</code>. Key positional encoding cache.</li>
+  <li><code>qo_indptr</code> int32 <code>[len_indptr]</code>. Query offsets for each sequence.</li>
+  <li><code>kv_indptr</code> int32 <code>[len_indptr]</code>. KV page offsets for each sequence.</li>
+  <li><code>kv_indices</code> int32 <code>[num_kv_indices]</code>. Page indices for KV cache lookups.</li>
+  <li><code>sm_scale</code> float32 <code>scalar</code>. Softmax scale. Default is (1/sqrt(128 + 64) = 1/sqrt(192)), based on head dimensions before matrix absorption.</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[total_q, num_qo_heads, head_dim_ckv]</code>. </li>
+  <li><code>lse</code> float32 <code>[total_q, num_qo_heads]</code>. The 2-based log-sum-exp of attention logits.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>total_q</code> = 16, <code>num_qo_heads</code> = 8, <code>num_pages</code> = 258, <code>len_indptr</code> = 2, <code>num_kv_indices</code> = 256. Set query and cache values to zero. The weighted output is zero. Each finite LSE is log base 2 of the number of valid keys.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>head_dim_ckv</code> = 512.</li>
+  <li><code>head_dim_kpe</code> = 64.</li>
+  <li><code>page_size</code> = 1.</li>
+  <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
+  <li>Performance is measured with <code>total_q</code> = 1,024, <code>num_qo_heads</code> = 8, <code>num_pages</code> = 16,386, <code>len_indptr</code> = 65, <code>num_kv_indices</code> = 16,384, <code>sm_scale</code> = 0.07216878364870322.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/mla_paged/mla_paged_prefill_causal_h16_ckv512_kpe64_ps1.json"><code>mla_paged_prefill_causal_h16_ckv512_kpe64_ps1</code></a>. Workload <code>22689bbd-cd9e-4251-a90e-a2d367ddb7d8</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/mla_paged/mla_paged_prefill_causal_h8_ckv512_kpe64_ps1.json"><code>mla_paged_prefill_causal_h8_ckv512_kpe64_ps1</code></a>.</li>
+</ul>

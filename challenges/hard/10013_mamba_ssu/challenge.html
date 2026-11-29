@@ -1,0 +1,41 @@
+<p>Mamba Selective State Update from FlashInfer Trace. This challenge covers 2 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Read the SSM state slot for each sequence. Apply softplus to the biased time step, exponentiate the decay, and update the slot with the input-dependent B gate. Project the updated state through C and add the D skip term. Copy the updated state into <code>new_state</code>.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>state</code> bfloat16 <code>[state_cache_size, nheads, head_dim, dstate]</code>. Paged SSM state cache. Indexed by state_batch_indices. Updated in-place.</li>
+  <li><code>x</code> bfloat16 <code>[batch_size, nheads, head_dim]</code>. Input features (hidden states after in_proj and split).</li>
+  <li><code>dt</code> bfloat16 <code>[batch_size, nheads, head_dim]</code>. Time step (delta) before softplus. Applied as softplus(dt + dt_bias).</li>
+  <li><code>A</code> float32 <code>[nheads, head_dim, dstate]</code>. Decay matrix (negative values). With TIE_HDIM=True (NemotronH), has strides (1,0,0): one scalar per head. In non-TIE_HDIM mode, each element is independent.</li>
+  <li><code>B</code> bfloat16 <code>[batch_size, ngroups, dstate]</code>. B gate (input-dependent). Shared across nheads/ngroups=16 heads per group.</li>
+  <li><code>C</code> bfloat16 <code>[batch_size, ngroups, dstate]</code>. C gate (input-dependent). Shared across nheads/ngroups=16 heads per group.</li>
+  <li><code>D</code> bfloat16 <code>[nheads, head_dim]</code>. Skip connection weight. With TIE_HDIM=True, has strides (1,0): one scalar per head.</li>
+  <li><code>dt_bias</code> bfloat16 <code>[nheads, head_dim]</code>. Dt bias added before softplus. With TIE_HDIM=True, has strides (1,0): one scalar per head.</li>
+  <li><code>state_batch_indices</code> int32 <code>[batch_size]</code>. Slot index into state cache for each batch element. -1 (PAD_SLOT_ID) skips update.</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[batch_size, nheads, head_dim]</code>. SSM output. y[b,h,d] = sum_s(state[slot,h,d,s] * C[b,g,s]) + x[b,h,d] * D[h,d].</li>
+  <li><code>new_state</code> bfloat16 <code>[state_cache_size, nheads, head_dim, dstate]</code>. Updated SSM state cache (same tensor as input state, modified in-place for non-PAD slots).</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>state_cache_size</code> = 2, <code>nheads</code> = 64, <code>batch_size</code> = 1, <code>ngroups</code> = 4. With zero activations and zero state or expert weights, the outputs are zero.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>head_dim</code> = 64.</li>
+  <li><code>dstate</code> = 128.</li>
+  <li>Performance is measured with <code>state_cache_size</code> = 64, <code>nheads</code> = 128, <code>batch_size</code> = 32, <code>ngroups</code> = 8.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/mamba_ssu/mamba_ssu_decode_h128_d64_s128_ng8.json"><code>mamba_ssu_decode_h128_d64_s128_ng8</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/mamba_ssu/mamba_ssu_decode_h64_d64_s128_ng4.json"><code>mamba_ssu_decode_h64_d64_s128_ng4</code></a>.</li>
+</ul>

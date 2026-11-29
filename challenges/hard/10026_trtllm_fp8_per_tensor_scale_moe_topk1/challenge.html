@@ -1,0 +1,40 @@
+<p>FP8 Per Tensor Scaled MoE with Llama Routing from FlashInfer Trace. This challenge covers one source configuration.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Route tokens according to the definition's top-k rule and expert weights. Apply the supplied FP8 scales, compute the fused gate and up projections, apply SwiGLU, and accumulate the routed down projections. For expert parallel workloads, only local experts contribute. Select the largest sigmoid routing score, multiply the hidden state by that score, and scale the up, gate, and down projections separately.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>routing_logits</code> bfloat16 <code>[seq_len, num_experts]</code>. Routing logits for expert selection.</li>
+  <li><code>hidden_states</code> float8_e4m3fn <code>[seq_len, hidden_size]</code>. Input hidden states (FP8 per-tensor quantized).</li>
+  <li><code>gemm1_weights</code> float8_e4m3fn <code>[num_experts, gemm1_out_size, hidden_size]</code>. FC1 weights (gate+up projections), FP8 quantized.</li>
+  <li><code>output1_scales_scalar</code> float32 <code>[num_experts]</code>. Per-expert dequant scale for activation output of GEMM1.</li>
+  <li><code>output1_scales_gate_scalar</code> float32 <code>[num_experts]</code>. Per-expert dequant scale for gate output of GEMM1.</li>
+  <li><code>gemm2_weights</code> float8_e4m3fn <code>[num_experts, hidden_size, intermediate_size]</code>. FC2 weights (down projection), FP8 quantized.</li>
+  <li><code>output2_scales_scalar</code> float32 <code>[num_experts]</code>. Per-expert dequant scale for output of GEMM2.</li>
+  <li><code>routing_bias</code> bfloat16 <code>[num_experts]</code>. Provided in the source interface. Its reference selects the expert using sigmoid(routing_logits).</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[seq_len, hidden_size]</code>. Final MoE output tensor.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>seq_len</code> = 1. With zero activations and zero state or expert weights, the outputs are zero.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>num_experts</code> = 16.</li>
+  <li><code>hidden_size</code> = 5,120.</li>
+  <li><code>gemm1_out_size</code> = 16,384.</li>
+  <li><code>intermediate_size</code> = 8,192.</li>
+  <li>Performance is measured with <code>seq_len</code> = 64.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/moe/trtllm_fp8_per_tensor_scale_moe_topk1_e16_h5120_i8192.json"><code>trtllm_fp8_per_tensor_scale_moe_topk1_e16_h5120_i8192</code></a>.</li>
+</ul>

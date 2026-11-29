@@ -1,0 +1,39 @@
+<p>DeepSeek FP8 Sparse Attention Indexer from FlashInfer Trace. This challenge covers one source configuration.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Unpack the per-page FP8 key bytes and FP32 scale bytes. For each valid logical token, compute the query-head dot products, apply ReLU, then sum them with the head weights. Rank scores descending, breaking ties by logical token order. Return physical token IDs and fill unused slots with &minus;1.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>q_index_fp8</code> float8_e4m3fn <code>[batch_size, num_index_heads, index_head_dim]</code>. FP8 quantized query tensor for indexing.</li>
+  <li><code>k_index_cache_fp8</code> int8 <code>[num_pages, page_size, kv_cache_num_heads, head_dim_with_scale]</code>. FP8 quantized key index cache with embedded scale factors (deep_gemm format). Memory layout: all FP8 values first (page_size * 128 bytes), then all scale factors (page_size * 4 bytes). Reshaped to [num_pages, page_size, 1, 132]. Uses int8 dtype but should be interpreted as uint8.</li>
+  <li><code>weights</code> float32 <code>[batch_size, num_index_heads]</code>. Learned weights for combining heads. In SGLang: weights = weights_proj(x) * n_heads^-0.5 * q_scale * softmax_scale.</li>
+  <li><code>seq_lens</code> int32 <code>[batch_size]</code>. Sequence lengths for each batch element.</li>
+  <li><code>block_table</code> int32 <code>[batch_size, max_num_pages]</code>. Page-level block table mapping batch to page indices.</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>topk_indices</code> int32 <code>[batch_size, topk]</code>. Top-K token indices for each batch element. Values of -1 indicate padding.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>batch_size</code> = 1, <code>num_pages</code> = 11,923, <code>max_num_pages</code> = 1. Set the query to zero. The first sequence selects its valid keys in logical order and fills any remaining slots with &minus;1.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>num_index_heads</code> = 64.</li>
+  <li><code>index_head_dim</code> = 128.</li>
+  <li><code>page_size</code> = 64.</li>
+  <li><code>kv_cache_num_heads</code> = 1.</li>
+  <li><code>head_dim_with_scale</code> = 132.</li>
+  <li><code>topk</code> = 2,048.</li>
+  <li>Performance is measured with <code>batch_size</code> = 31, <code>num_pages</code> = 11,923, <code>max_num_pages</code> = 43.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/dsa_paged/dsa_topk_indexer_fp8_h64_d128_topk2048_ps64.json"><code>dsa_topk_indexer_fp8_h64_d128_topk2048_ps64</code></a>. Workload <code>a52c09bc-2ee5-4366-be02-457932a80631</code>.</li>
+</ul>

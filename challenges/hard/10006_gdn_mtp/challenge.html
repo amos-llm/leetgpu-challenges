@@ -1,0 +1,42 @@
+<p>Gated DeltaNet Speculative Verification from FlashInfer Trace. This challenge covers 3 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Use <code>g = exp(-exp(A_log) * softplus(a + dt_bias))</code> and <code>beta = sigmoid(b)</code>. Decay the state, predict the value by contracting the key with the decayed state, and apply the beta-weighted outer product of the residual and key. Contract the updated state with the query and apply the scale. Read each sequence's initial state from its pool slot, keep recurrent state across its candidate tokens, and return the original pool as <code>final_state</code> as in the captured verification mode. Intermediate rollback caching is disabled. Query and key heads are repeated across contiguous groups of value heads.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>q</code> bfloat16 <code>[batch_size, seq_len, num_q_heads, head_size]</code>. Query tensor for multiple tokens.</li>
+  <li><code>k</code> bfloat16 <code>[batch_size, seq_len, num_k_heads, head_size]</code>. Key tensor for multiple tokens.</li>
+  <li><code>v</code> bfloat16 <code>[batch_size, seq_len, num_v_heads, head_size]</code>. Value tensor for multiple tokens.</li>
+  <li><code>initial_state</code> float32 <code>[pool_size, num_v_heads, head_size, head_size]</code>. Initial recurrent state pool in k-last layout [pool_size, H, V, K].</li>
+  <li><code>initial_state_indices</code> int32 <code>[batch_size]</code>. Indices mapping each batch to its initial state in the pool.</li>
+  <li><code>A_log</code> float32 <code>[num_v_heads]</code>. Log decay parameter (learnable). Used to compute g = exp(-exp(A_log) * softplus(a + dt_bias)).</li>
+  <li><code>a</code> bfloat16 <code>[batch_size, seq_len, num_v_heads]</code>. Input-dependent decay from projection.</li>
+  <li><code>dt_bias</code> float32 <code>[num_v_heads]</code>. Decay bias (learnable). Added to &#x27;a&#x27; before softplus.</li>
+  <li><code>b</code> bfloat16 <code>[batch_size, seq_len, num_v_heads]</code>. Update gate input from projection. beta = sigmoid(b).</li>
+  <li><code>scale</code> float32 <code>scalar</code>. Scale factor. Default is 1/sqrt(head_size).</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[batch_size, seq_len, num_v_heads, head_size]</code>. Attention output for all T tokens. Shape follows num_v_heads in GVA mode.</li>
+  <li><code>final_state</code> float32 <code>[pool_size, num_v_heads, head_size, head_size]</code>. Updated recurrent state pool in k-last layout [pool_size, H, V, K]. Unchanged if disable_state_update=True.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>batch_size</code> = 1, <code>seq_len</code> = 4, <code>num_q_heads</code> = 16, <code>num_k_heads</code> = 16, <code>num_v_heads</code> = 32, <code>pool_size</code> = 3. With zero activations and zero state or expert weights, the outputs are zero.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>head_size</code> = 128.</li>
+  <li>Performance is measured with <code>batch_size</code> = 32, <code>seq_len</code> = 4, <code>num_q_heads</code> = 16, <code>num_k_heads</code> = 16, <code>num_v_heads</code> = 32, <code>pool_size</code> = 65, <code>scale</code> = 0.08838834764831845.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gdn/gdn_mtp_qk16_v32_d128_k_last.json"><code>gdn_mtp_qk16_v32_d128_k_last</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gdn/gdn_mtp_qk4_v8_d128_k_last.json"><code>gdn_mtp_qk4_v8_d128_k_last</code></a>. Workload <code>c6a1bd14-0184-4cc4-aaab-797addfe7cb2</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gdn/gdn_mtp_qk8_v16_d128_k_last.json"><code>gdn_mtp_qk8_v16_d128_k_last</code></a>. Workload <code>7f04267b-6568-4ab2-86a8-af86399f3c7a</code>.</li>
+</ul>

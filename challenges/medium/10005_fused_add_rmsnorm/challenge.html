@@ -1,0 +1,36 @@
+<p>Inference BF16 Residual RMS Normalization from FlashInfer Trace. This challenge covers 6 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Set <code>x = hidden_states + residual</code>. Normalize each row as <code>x * rsqrt(mean(x * x) + 1e-6) * weight</code>. Use FP32 for normalization.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>hidden_states</code> bfloat16 <code>[batch_size, hidden_size]</code>. </li>
+  <li><code>residual</code> bfloat16 <code>[batch_size, hidden_size]</code>. </li>
+  <li><code>weight</code> bfloat16 <code>[hidden_size]</code>. </li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[batch_size, hidden_size]</code>. </li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>batch_size</code> = 1, <code>hidden_size</code> = 2,048. The first activation is 2 and its weight is 1. Its residual is &minus;1. The first BF16 result is <code>1 / sqrt(1 / hidden_size + 1e-6)</code>. The remaining activations and outputs are zero.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li>Performance is measured with <code>batch_size</code> = 1,174, <code>hidden_size</code> = 5,120.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/rmsnorm/fused_add_rmsnorm_h2048.json"><code>fused_add_rmsnorm_h2048</code></a>. Workload <code>7fd454c3-9611-4376-a920-3d1c30639790</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/rmsnorm/fused_add_rmsnorm_h3072.json"><code>fused_add_rmsnorm_h3072</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/rmsnorm/fused_add_rmsnorm_h4096.json"><code>fused_add_rmsnorm_h4096</code></a>. Workload <code>788c4d95-4e75-49c4-bf79-a00594161842</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/rmsnorm/fused_add_rmsnorm_h5120.json"><code>fused_add_rmsnorm_h5120</code></a>. Workload <code>e6d6a433-d5a8-4e4f-9756-f7da07bbd382</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/rmsnorm/fused_add_rmsnorm_h5376.json"><code>fused_add_rmsnorm_h5376</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/rmsnorm/fused_add_rmsnorm_h7168.json"><code>fused_add_rmsnorm_h7168</code></a>. Workload <code>38786469-9a12-4525-b284-865d5a37f856</code>.</li>
+</ul>

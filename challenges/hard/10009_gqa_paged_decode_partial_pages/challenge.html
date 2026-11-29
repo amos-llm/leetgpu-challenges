@@ -1,0 +1,46 @@
+<p>Grouped Query Attention Paged Decode with Last Page Lengths from FlashInfer Trace. This challenge covers 9 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Use the per-sequence page offsets and physical page IDs to gather the cache. A last-page length, when present, gives the number of valid slots in that page. Query heads map to KV heads in contiguous groups of equal size. Scale the logits, apply softmax, and accumulate the weighted values. Return the base-2 log-sum-exp of the same logits.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>q</code> bfloat16 <code>[batch_size, num_qo_heads, head_dim]</code>. </li>
+  <li><code>k_cache</code> bfloat16 <code>[num_pages, page_size, num_kv_heads, head_dim]</code>. </li>
+  <li><code>v_cache</code> bfloat16 <code>[num_pages, page_size, num_kv_heads, head_dim]</code>. </li>
+  <li><code>kv_indptr</code> int32 <code>[len_indptr]</code>. KV page offsets for each sequence.</li>
+  <li><code>kv_indices</code> int32 <code>[num_kv_indices]</code>. Page IDs for KV cache lookups.</li>
+  <li><code>kv_last_page_len</code> int32 <code>[batch_size]</code>. Number of valid tokens in the last page of each sequence.</li>
+  <li><code>sm_scale</code> float32 <code>scalar</code>. Softmax scale. Default is (1/sqrt(head_dim)).</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[batch_size, num_qo_heads, head_dim]</code>. </li>
+  <li><code>lse</code> float32 <code>[batch_size, num_qo_heads]</code>. The 2-based log-sum-exp of attention logits.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>batch_size</code> = 1, <code>num_qo_heads</code> = 6, <code>head_dim</code> = 128, <code>num_pages</code> = 6, <code>num_kv_heads</code> = 1, <code>len_indptr</code> = 2, <code>num_kv_indices</code> = 4. Set query and cache values to zero. The weighted output is zero. Each finite LSE is log base 2 of the number of valid keys.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>page_size</code> = 64.</li>
+  <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
+  <li>Performance is measured with <code>batch_size</code> = 4,096, <code>num_qo_heads</code> = 32, <code>head_dim</code> = 128, <code>num_pages</code> = 1, <code>num_kv_heads</code> = 4, <code>len_indptr</code> = 4,097, <code>num_kv_indices</code> = 4,096, <code>sm_scale</code> = 0.08838834764831843.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_paged/gqa_paged_decode_h16_kv2_d128_ps64.json"><code>gqa_paged_decode_h16_kv2_d128_ps64</code></a>. Workload <code>8dca9a4a-da60-4924-8eeb-d24e9b6f0e7f</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_paged/gqa_paged_decode_h20_kv4_d128_ps64.json"><code>gqa_paged_decode_h20_kv4_d128_ps64</code></a>. Workload <code>8cad0f70-35ea-4cf4-bfd7-5009d9d4ca6c</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_paged/gqa_paged_decode_h24_kv4_d128_ps64.json"><code>gqa_paged_decode_h24_kv4_d128_ps64</code></a>. Workload <code>49bdb988-db6d-4f75-963f-954e9ec88c61</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_paged/gqa_paged_decode_h24_kv8_d128_ps64.json"><code>gqa_paged_decode_h24_kv8_d128_ps64</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_paged/gqa_paged_decode_h32_kv16_d128_ps64.json"><code>gqa_paged_decode_h32_kv16_d128_ps64</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_paged/gqa_paged_decode_h32_kv4_d128_ps64.json"><code>gqa_paged_decode_h32_kv4_d128_ps64</code></a>. Workload <code>8887afef-6a2e-4b04-9d6e-1192d0780167</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_paged/gqa_paged_decode_h32_kv8_d128_ps64.json"><code>gqa_paged_decode_h32_kv8_d128_ps64</code></a>. Workload <code>1a1f0089-58e8-4bb5-81a6-fbe229e3b845</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_paged/gqa_paged_decode_h32_kv8_d64_ps64.json"><code>gqa_paged_decode_h32_kv8_d64_ps64</code></a>. Workload <code>3a4d1bf7-c9fe-40b9-a50d-9780a14fabf7</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_paged/gqa_paged_decode_h6_kv1_d128_ps64.json"><code>gqa_paged_decode_h6_kv1_d128_ps64</code></a>.</li>
+</ul>

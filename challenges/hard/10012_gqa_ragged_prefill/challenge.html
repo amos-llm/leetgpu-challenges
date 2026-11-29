@@ -1,0 +1,45 @@
+<p>Grouped Query Attention Ragged Prefill from FlashInfer Trace. This challenge covers 10 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Use the offset arrays to identify each query segment and its associated key and value segment. Query heads map to KV heads in contiguous groups of equal size. Align each query segment with the end of the corresponding KV segment and mask future keys. Scale the logits, apply softmax, and accumulate the weighted values. Return the base-2 log-sum-exp of the same logits.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>q</code> bfloat16 <code>[total_q, num_qo_heads, head_dim]</code>. </li>
+  <li><code>k</code> bfloat16 <code>[total_kv, num_kv_heads, head_dim]</code>. </li>
+  <li><code>v</code> bfloat16 <code>[total_kv, num_kv_heads, head_dim]</code>. </li>
+  <li><code>qo_indptr</code> int32 <code>[len_indptr]</code>. Query offsets for each sequence.</li>
+  <li><code>kv_indptr</code> int32 <code>[len_indptr]</code>. Key-value offsets for each sequence.</li>
+  <li><code>sm_scale</code> float32 <code>scalar</code>. Softmax scale. Default is (1/sqrt(head_dim)).</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>output</code> bfloat16 <code>[total_q, num_qo_heads, head_dim]</code>. Attention output tensor.</li>
+  <li><code>lse</code> float32 <code>[total_q, num_qo_heads]</code>. The 2-based log-sum-exp of attention logits.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>total_q</code> = 1, <code>num_qo_heads</code> = 8, <code>head_dim</code> = 256, <code>total_kv</code> = 1, <code>num_kv_heads</code> = 1, <code>len_indptr</code> = 2. Set query and cache values to zero. The weighted output is zero. Each finite LSE is log base 2 of the number of valid keys.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
+  <li>Performance is measured with <code>total_q</code> = 2,259, <code>num_qo_heads</code> = 24, <code>head_dim</code> = 128, <code>total_kv</code> = 2,259, <code>num_kv_heads</code> = 8, <code>len_indptr</code> = 4, <code>sm_scale</code> = 0.08838834764831843.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h16_kv2_d128.json"><code>gqa_ragged_prefill_causal_h16_kv2_d128</code></a>. Workload <code>c0ec7b7c-eae3-4ead-ba71-351dc8fa735e</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h20_kv4_d128.json"><code>gqa_ragged_prefill_causal_h20_kv4_d128</code></a>. Workload <code>e950f11a-c955-4943-a224-506955f5d665</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h24_kv8_d128.json"><code>gqa_ragged_prefill_causal_h24_kv8_d128</code></a>. Workload <code>e2448396-a4a6-4a15-b185-64bcf0c0c600</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h32_kv16_d128.json"><code>gqa_ragged_prefill_causal_h32_kv16_d128</code></a>. Workload <code>7905f330-ab3b-4870-864d-c88c9b214e82</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h32_kv4_d128.json"><code>gqa_ragged_prefill_causal_h32_kv4_d128</code></a>. Workload <code>b3445888-8668-4721-9359-9da119ab9f34</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h32_kv8_d128.json"><code>gqa_ragged_prefill_causal_h32_kv8_d128</code></a>. Workload <code>2328b031-69cc-4217-8e14-e341dd418733</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h32_kv8_d64.json"><code>gqa_ragged_prefill_causal_h32_kv8_d64</code></a>. Workload <code>eaf31898-d557-474a-8967-08912443e85e</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h5_kv1_d128.json"><code>gqa_ragged_prefill_causal_h5_kv1_d128</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h6_kv1_d128.json"><code>gqa_ragged_prefill_causal_h6_kv1_d128</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h8_kv1_d256.json"><code>gqa_ragged_prefill_causal_h8_kv1_d256</code></a>. Workload <code>e02e1870-8fef-4533-adff-75e8587ab32b</code>.</li>
+</ul>

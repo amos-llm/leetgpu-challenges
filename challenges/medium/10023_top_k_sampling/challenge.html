@@ -1,0 +1,39 @@
+<p>Batched Top K Sampling from FlashInfer Trace. This challenge covers 8 source configurations.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Sort probabilities in descending order, breaking ties by ascending token ID. Keep the first <code>top_k</code> tokens. Values outside the open interval <code>(0, vocab_size)</code> keep the full vocabulary. Multiply the remaining mass by the supplied uniform sample. Return the token at the first cumulative sum strictly greater than that target.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>probs</code> float32 <code>[batch_size, vocab_size]</code>. Probability distributions (after softmax)</li>
+  <li><code>top_k</code> int32 <code>[batch_size]</code>. Number of top tokens to consider for sampling per sequence</li>
+  <li><code>uniform_samples</code> float32 <code>[batch_size]</code>. One uniform draw in [0, 1) per row.</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>samples</code> int64 <code>[batch_size]</code>. Sampled token indices</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>batch_size</code> = 1, <code>vocab_size</code> = 128,256. Each row of probabilities starts with [0.5, 0.25, 0.25], followed by zeros. With a uniform draw of 0.875, k = 2, the selected token is 1.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li>Each probability row is nonnegative and has positive mass. Uniform draws are in [0, 1).</li>
+  <li>Performance is measured with <code>batch_size</code> = 64, <code>vocab_size</code> = 262,208.</li>
+</ul>
+
+<h2>FlashInfer Trace Configurations</h2>
+<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<ul>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/sampling/top_k_sampling_from_probs_v128256.json"><code>top_k_sampling_from_probs_v128256</code></a>. Workload <code>1693c8c1-1864-4bc0-83c4-c51eeb0d42b4</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/sampling/top_k_sampling_from_probs_v129280.json"><code>top_k_sampling_from_probs_v129280</code></a>. Workload <code>c71ec5b9-e0fa-4fcb-a1c2-a8990463a416</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/sampling/top_k_sampling_from_probs_v151936.json"><code>top_k_sampling_from_probs_v151936</code></a>. Workload <code>a26efc4c-0840-406c-b959-4cd73d93b2c1</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/sampling/top_k_sampling_from_probs_v152064.json"><code>top_k_sampling_from_probs_v152064</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/sampling/top_k_sampling_from_probs_v163840.json"><code>top_k_sampling_from_probs_v163840</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/sampling/top_k_sampling_from_probs_v200064.json"><code>top_k_sampling_from_probs_v200064</code></a>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/sampling/top_k_sampling_from_probs_v202048.json"><code>top_k_sampling_from_probs_v202048</code></a>. Workload <code>3eddebbc-67a0-4756-bb6a-b0f229334910</code>.</li>
+  <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/sampling/top_k_sampling_from_probs_v262208.json"><code>top_k_sampling_from_probs_v262208</code></a>.</li>
+</ul>
