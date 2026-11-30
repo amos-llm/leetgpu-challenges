@@ -1,4 +1,4 @@
-<p>Grouped Query Attention Ragged Prefill from FlashInfer Trace. This challenge covers 10 source configurations.</p>
+<p>Grouped Query Attention Ragged Prefill from FlashInfer Trace. This challenge covers 10 source configurations. Functional tests use a representative subset of these configurations.</p>
 
 <h2>Implementation Requirements</h2>
 <p>Use the offset arrays to identify each query segment and its associated key and value segment. Query heads map to KV heads in contiguous groups of equal size. Align each query segment with the end of the corresponding KV segment and mask future keys. Scale the logits, apply softmax, and accumulate the weighted values. Return the base-2 log-sum-exp of the same logits.</p>

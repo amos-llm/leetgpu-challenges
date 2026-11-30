@@ -595,9 +595,7 @@ def outputs_match_with_ratio(
 ) -> bool:
     """FlashInfer-Bench's default numerical evaluator, for one output tensor."""
     actual = _unwrap(actual)
-    if not (
-        _HAS_TORCH and isinstance(expected, torch.Tensor) and isinstance(actual, torch.Tensor)
-    ):
+    if not (_HAS_TORCH and isinstance(expected, torch.Tensor) and isinstance(actual, torch.Tensor)):
         return False
     if expected.shape != actual.shape or expected.dtype != actual.dtype:
         return False
@@ -900,7 +898,11 @@ def _run_framework(
                 )
             else:
                 matched = outputs_match_with_ratio(
-                    expected.get(key), actual.get(key), challenge.atol, challenge.rtol, matched_ratio
+                    expected.get(key),
+                    actual.get(key),
+                    challenge.atol,
+                    challenge.rtol,
+                    matched_ratio,
                 )
             if not matched:
                 details.extend(

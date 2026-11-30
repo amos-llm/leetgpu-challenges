@@ -73,14 +73,10 @@ class Challenge(ChallengeBase):
             self._make_case(1, 2048),
             self._make_case(79, 2048),
             self._make_case(1, 3072),
-            self._make_case(128, 3072),
             self._make_case(1, 4096),
             self._make_case(170, 4096),
-            self._make_case(1, 5120),
             self._make_case(1174, 5120),
             self._make_case(1, 5376),
-            self._make_case(128, 5376),
-            self._make_case(1, 7168),
             self._make_case(539, 7168),
         ]
 

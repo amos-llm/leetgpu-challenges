@@ -1,4 +1,4 @@
-<p>Inference BF16 Residual RMS Normalization from FlashInfer Trace. This challenge covers 6 source configurations.</p>
+<p>Inference BF16 Residual RMS Normalization from FlashInfer Trace. This challenge covers 6 source configurations. Functional tests use a representative subset of these configurations.</p>
 
 <h2>Implementation Requirements</h2>
 <p>Set <code>x = hidden_states + residual</code>. Normalize each row as <code>x * rsqrt(mean(x * x) + 1e-6) * weight</code>. Use FP32 for normalization.</p>

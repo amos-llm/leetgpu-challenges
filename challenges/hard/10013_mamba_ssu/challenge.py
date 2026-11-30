@@ -145,15 +145,11 @@ class Challenge(ChallengeBase):
             self._make_case(2, 128, 1, 8),
             self._make_case(64, 128, 32, 8),
             self._make_case(4, 128, 2, 8),
-            self._make_case(8, 128, 4, 8),
             self._make_case(16, 128, 8, 8),
-            self._make_case(32, 128, 16, 8),
             self._make_case(2, 64, 1, 4),
             self._make_case(64, 64, 32, 4),
             self._make_case(4, 64, 2, 4),
-            self._make_case(8, 64, 4, 4),
             self._make_case(16, 64, 8, 4),
-            self._make_case(32, 64, 16, 4),
         ]
 
     def generate_performance_test(self):

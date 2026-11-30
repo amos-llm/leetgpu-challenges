@@ -1,4 +1,4 @@
-<p>Grouped Query Attention Paged Decode with Last Page Lengths from FlashInfer Trace. This challenge covers 9 source configurations.</p>
+<p>Grouped Query Attention Paged Decode with Last Page Lengths from FlashInfer Trace. This challenge covers 9 source configurations. Functional tests use a representative subset of these configurations.</p>
 
 <h2>Implementation Requirements</h2>
 <p>Use the per-sequence page offsets and physical page IDs to gather the cache. A last-page length, when present, gives the number of valid slots in that page. Query heads map to KV heads in contiguous groups of equal size. Scale the logits, apply softmax, and accumulate the weighted values. Return the base-2 log-sum-exp of the same logits.</p>

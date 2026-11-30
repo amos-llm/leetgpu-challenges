@@ -1,4 +1,4 @@
-<p>Batched Top K Top P Sampling from FlashInfer Trace. This challenge covers 9 source configurations.</p>
+<p>Batched Top K Top P Sampling from FlashInfer Trace. This challenge covers 9 source configurations. Functional tests use a representative subset of these configurations.</p>
 
 <h2>Implementation Requirements</h2>
 <p>Sort probabilities in descending order, breaking ties by ascending token ID. Keep the first <code>top_k</code> tokens. Values outside the open interval <code>(0, vocab_size)</code> keep the full vocabulary. For <code>0 &lt; top_p &lt; 1</code>, keep the prefix through the first cumulative mass strictly above <code>top_p</code> times the retained mass. A threshold of zero selects the leading token. Multiply the remaining mass by the supplied uniform sample. Return the token at the first cumulative sum strictly greater than that target.</p>

@@ -20,9 +20,13 @@ class FlashInferComparisonTest(unittest.TestCase):
         torch = run_local.torch
         compare = run_local.outputs_match_with_ratio
         self.assertTrue(compare(torch.tensor([0.0]), torch.tensor([0.009]), 0.01, 0.01, 1.0))
-        self.assertFalse(compare(torch.tensor([0.0]), torch.tensor([float('nan')]), 0.01, 0.01, 0.95))
+        self.assertFalse(
+            compare(torch.tensor([0.0]), torch.tensor([float("nan")]), 0.01, 0.01, 0.95)
+        )
         self.assertFalse(compare(torch.ones(2), torch.ones(1), 0.01, 0.01, 1.0))
-        self.assertFalse(compare(torch.ones(1), torch.ones(1, dtype=torch.float16), 0.01, 0.01, 1.0))
+        self.assertFalse(
+            compare(torch.ones(1), torch.ones(1, dtype=torch.float16), 0.01, 0.01, 1.0)
+        )
         self.assertTrue(compare(torch.empty(0), torch.empty(0), 0.01, 0.01, 1.0))
 
 

@@ -1,4 +1,4 @@
-<p>Gated DeltaNet Decode from FlashInfer Trace. This challenge covers 3 source configurations.</p>
+<p>Gated DeltaNet Decode from FlashInfer Trace. This challenge covers 3 source configurations. Functional tests use a representative subset of these configurations.</p>
 
 <h2>Implementation Requirements</h2>
 <p>Use <code>g = exp(-exp(A_log) * softplus(a + dt_bias))</code> and <code>beta = sigmoid(b)</code>. Decay the state, predict the value by contracting the key with the decayed state, and apply the beta-weighted outer product of the residual and key. Contract the updated state with the query and apply the scale. Query and key heads are repeated across contiguous groups of value heads.</p>
