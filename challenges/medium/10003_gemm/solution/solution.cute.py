@@ -1,11 +1,12 @@
 import cutlass
 import cutlass.cute as cute
 
-BM = 128
+BM = 64
 BN = 128
 BK = 32
-THREADS = 256
+THREADS = 128
 STAGES = 3
+BLOCK_SWIZZLE_N = 8
 
 
 @cute.jit
@@ -32,18 +33,32 @@ def gemm_kernel(
     mC: cute.Tensor,
 ):
     tidx, _, _ = cute.arch.thread_idx()
-    bidx, bidy, _ = cute.arch.block_idx()
+    block_id, _, _ = cute.arch.block_idx()
 
     M, N = mA.shape[0], mB.shape[0]
+    num_m_tiles = cute.ceil_div(M, BM)
+    num_n_tiles = cute.ceil_div(N, BN)
+    blocks_per_group = num_m_tiles * BLOCK_SWIZZLE_N
+    group = block_id // blocks_per_group
+    first_n = group * BLOCK_SWIZZLE_N
+    group_n = min(num_n_tiles - first_n, BLOCK_SWIZZLE_N)
+    block_in_group = block_id % blocks_per_group
+    bidx = block_in_group // group_n
+    bidy = first_n + block_in_group % group_n
 
     smem = cutlass.utils.SmemAllocator()
+    smem_swizzle = cute.make_swizzle(2, 4, 3)
     sA = smem.allocate_tensor(
         cute.Float16,
         cute.make_layout((BM, BK, STAGES), stride=(BK, 1, BM * BK)),
+        byte_alignment=16,
+        swizzle=smem_swizzle,
     )
     sB = smem.allocate_tensor(
         cute.Float16,
         cute.make_layout((BN, BK, STAGES), stride=(BK, 1, BN * BK)),
+        byte_alignment=16,
+        swizzle=smem_swizzle,
     )
 
     tiled_mma = cute.make_tiled_mma(
@@ -54,7 +69,7 @@ def gemm_kernel(
                 (16, 8, 16),
             )
         ),
-        cute.make_layout((2, 4, 1)),
+        cute.make_layout((1, 4, 1)),
     )
     gmem_tiled_copy = cute.make_tiled_copy_tv(
         cute.make_copy_atom(
@@ -62,7 +77,7 @@ def gemm_kernel(
             cute.Float16,
             num_bits_per_copy=128,
         ),
-        cute.make_layout((64, 4), stride=(4, 1)),
+        cute.make_layout((32, 4), stride=(4, 1)),
         cute.make_layout((1, 8)),
     )
     smem_tiled_copy_A = cute.make_tiled_copy_A(
@@ -197,6 +212,6 @@ def solve(
     N: cute.Int32,
 ):
     gemm_kernel(A, B, C).launch(
-        grid=[cute.ceil_div(M, BM), cute.ceil_div(N, BN), 1],
+        grid=[cute.ceil_div(M, BM) * cute.ceil_div(N, BN), 1, 1],
         block=[THREADS, 1, 1],
     )
