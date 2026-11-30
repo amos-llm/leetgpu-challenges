@@ -315,14 +315,12 @@ class PythonRunner(Runner):
 
 
 class CuteRunner(PythonRunner):
-    """CuTeDSL solution: DLPack conversion, one-time @cute.jit compile, plan reuse."""
+    """Compile CuTe solutions by tensor layout and retain only the active case."""
 
     def __init__(self, framework: Framework, solution: Path, challenge: Challenge):
         super().__init__(framework, solution, challenge)
         self._plan: Optional[Tuple[Dict[str, Any], List[Any], Callable, Dict[str, Any]]] = None
         self._compiled: Dict[Any, Callable] = {}
-        self._cute_tensors: Dict[Any, Any] = {}
-        self._torch_backing: Dict[int, Any] = {}
         self._warned = False
 
     def run(self, case: Dict[str, Any]) -> Dict[str, Any]:
@@ -330,15 +328,23 @@ class CuteRunner(PythonRunner):
             self._plan[2](*self._plan[1])
             return dict(self._plan[3])
 
-        args = order_args(self.solve, {k: self._to_cute(v) for k, v in case.items()})
-        call = self._compile_entry(args)
+        self._plan = None
+        backings: Dict[int, Any] = {}
+        converted = {}
+        for name, value in case.items():
+            tensor = self._to_cute(value)
+            converted[name] = tensor
+            if tensor is not value:
+                backings[id(tensor)] = value
+        args = order_args(self.solve, converted)
+        call = self._compile_entry(args, backings)
         returned = call(*args)
         outputs = collect_outputs(self.solve, self.challenge.output_keys(), case, args, returned)
-        outputs = {k: self._torch_backing.get(id(v), v) for k, v in outputs.items()}
+        outputs = {k: backings.get(id(v), v) for k, v in outputs.items()}
         self._plan = (case, args, call, outputs)
         return outputs
 
-    def _compile_entry(self, args: List[Any]) -> Callable:
+    def _compile_entry(self, args: List[Any], backings: Dict[int, Any]) -> Callable:
         if not hasattr(self.solve, "_dsl_cls"):
             if not self._warned:
                 self._warned = True
@@ -348,11 +354,25 @@ class CuteRunner(PythonRunner):
                 )
             return self.solve
 
-        key = (id(self.solve), _cute_call_key(args))
+        key = _cute_call_key(args, backings)
         if key not in self._compiled:
             from cutlass import cute
+            from cutlass.cute.runtime import make_fake_tensor
 
-            compiled = cute.compile(self.solve, *args)
+            compile_args = []
+            for arg in args:
+                backing = backings.get(id(arg))
+                if backing is not None:
+                    # DLPack can normalize singleton strides; compile from the
+                    # original layout and pass the real tensor at runtime.
+                    arg = make_fake_tensor(
+                        arg.element_type,
+                        tuple(backing.shape),
+                        tuple(backing.stride()),
+                        assumed_align=_cute_assumed_align(backing),
+                    )
+                compile_args.append(arg)
+            compiled = cute.compile(self.solve, *compile_args)
 
             def entry(*call_args: Any) -> None:
                 # The compiled wrapper returns a status code, not the outputs.
@@ -364,19 +384,9 @@ class CuteRunner(PythonRunner):
     def _to_cute(self, value: Any) -> Any:
         if not (hasattr(value, "dtype") and str(getattr(value, "device", "")).startswith("cuda")):
             return value
-        key = (int(value.data_ptr()), tuple(value.shape), str(value.dtype), tuple(value.stride()))
-        if key not in self._cute_tensors:
-            from cutlass.cute.runtime import from_dlpack
+        from cutlass.cute.runtime import from_dlpack
 
-            align = _cute_assumed_align(value)
-            try:
-                tensor = from_dlpack(value, assumed_align=align) if align else from_dlpack(value)
-            except Exception:
-                tensor = from_dlpack(value)
-            self._cute_tensors[key] = tensor
-        tensor = self._cute_tensors[key]
-        self._torch_backing[id(tensor)] = value
-        return tensor
+        return from_dlpack(value, assumed_align=_cute_assumed_align(value))
 
 
 def _cute_assumed_align(value: Any) -> Optional[int]:
@@ -398,11 +408,23 @@ def _cute_assumed_align(value: Any) -> Optional[int]:
     return align if align >= element_size else None
 
 
-def _cute_call_key(args: List[Any]) -> Tuple[Any, ...]:
+def _cute_call_key(args: List[Any], backings: Dict[int, Any]) -> Tuple[Any, ...]:
     key: List[Any] = []
     for arg in args:
         if hasattr(arg, "shape") and hasattr(arg, "element_type"):
-            key.append((str(arg.element_type), tuple(int(dim) for dim in arg.shape)))
+            backing = backings.get(id(arg))
+            strides = tuple(backing.stride()) if backing is not None else tuple(arg.stride)
+            alignment = _cute_assumed_align(backing) if backing is not None else None
+            device = str(backing.device) if backing is not None else None
+            key.append(
+                (
+                    str(arg.element_type),
+                    tuple(int(dim) for dim in arg.shape),
+                    strides,
+                    alignment,
+                    device,
+                )
+            )
         else:
             key.append(arg)
     return tuple(key)
