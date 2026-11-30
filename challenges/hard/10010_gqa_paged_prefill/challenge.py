@@ -8,8 +8,10 @@ from core.challenge_base import ChallengeBase, OutTensor, RandnTensor
 
 class Challenge(ChallengeBase):
     name = "Grouped Query Attention Paged Prefill"
-    atol = 2e-04
-    rtol = 8e-03
+    # FlashInfer-Bench default evaluator; MoE uses its op-specific matched ratio.
+    atol = 1e-2
+    rtol = 1e-2
+    required_matched_ratio = 1.0
     num_gpus = 1
     access_tier = "free"
 

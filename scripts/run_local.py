@@ -590,6 +590,27 @@ def outputs_match(expected: Any, actual: Any, atol: float, rtol: float) -> bool:
         return False
 
 
+def outputs_match_with_ratio(
+    expected: Any, actual: Any, atol: float, rtol: float, required_matched_ratio: float
+) -> bool:
+    """FlashInfer-Bench's default numerical evaluator, for one output tensor."""
+    actual = _unwrap(actual)
+    if not (
+        _HAS_TORCH and isinstance(expected, torch.Tensor) and isinstance(actual, torch.Tensor)
+    ):
+        return False
+    if expected.shape != actual.shape or expected.dtype != actual.dtype:
+        return False
+    if not torch.isfinite(actual).all() or not torch.isfinite(expected).all():
+        return False
+    if expected.numel() == 0:
+        return True
+    error = (actual.float() - expected.float()).abs()
+    relative_error = error / (expected.float().abs() + 1e-8)
+    mismatches = ((error > atol) & (relative_error > rtol)).sum().item()
+    return 1.0 - mismatches / expected.numel() >= required_matched_ratio
+
+
 def describe_mismatch(
     name: str,
     expected: Any,
@@ -597,6 +618,7 @@ def describe_mismatch(
     atol: float,
     rtol: float,
     max_samples: int = 8,
+    use_matched_ratio: bool = False,
 ) -> List[str]:
     """Human-readable diff lines for one mismatching output."""
     actual = _unwrap(actual)
@@ -610,7 +632,9 @@ def describe_mismatch(
         ]
 
     if _HAS_TORCH and hasattr(expected, "to") and hasattr(actual, "to"):
-        return _describe_tensor_mismatch(prefix, expected, actual, atol, rtol, max_samples)
+        return _describe_tensor_mismatch(
+            prefix, expected, actual, atol, rtol, max_samples, use_matched_ratio
+        )
 
     if isinstance(expected, (list, tuple)) or isinstance(actual, (list, tuple)):
         exp = list(expected) if isinstance(expected, (list, tuple)) else [expected]
@@ -631,6 +655,7 @@ def _describe_tensor_mismatch(
     atol: float,
     rtol: float,
     max_samples: int,
+    use_matched_ratio: bool = False,
 ) -> List[str]:
     def to_cpu(tensor: Any) -> Any:
         try:
@@ -639,6 +664,11 @@ def _describe_tensor_mismatch(
             return tensor.cpu()
 
     exp, act = to_cpu(expected), to_cpu(actual)
+    if exp.shape != act.shape or exp.dtype != act.dtype:
+        return [
+            f"{prefix} expected shape/dtype {exp.shape}/{exp.dtype}, "
+            f"actual shape/dtype {act.shape}/{act.dtype}"
+        ]
     try:
         numel = int(exp.numel())
     except Exception:
@@ -657,7 +687,15 @@ def _describe_tensor_mismatch(
                 exp = exp.float()
             if not torch.is_floating_point(act):
                 act = act.float()
-            mask = ~torch.isclose(exp, act, atol=atol, rtol=rtol)
+            if use_matched_ratio:
+                diff = (exp.float() - act.float()).abs()
+                mask = (
+                    ((diff > atol) & (diff / (exp.float().abs() + 1e-8) > rtol))
+                    | ~torch.isfinite(act)
+                    | ~torch.isfinite(exp)
+                )
+            else:
+                mask = ~torch.isclose(exp, act, atol=atol, rtol=rtol)
             mismatches = int(mask.reshape(-1).sum().item())
             ratio = mismatches / numel * 100.0 if numel else 0.0
             lines.append(
@@ -855,12 +893,24 @@ def _run_framework(
         checked: List[str] = []
         for key in out_keys or list(expected):
             checked.append(key)
-            if not outputs_match(
-                expected.get(key), actual.get(key), challenge.atol, challenge.rtol
-            ):
+            matched_ratio = getattr(challenge.instance, "required_matched_ratio", None)
+            if matched_ratio is None:
+                matched = outputs_match(
+                    expected.get(key), actual.get(key), challenge.atol, challenge.rtol
+                )
+            else:
+                matched = outputs_match_with_ratio(
+                    expected.get(key), actual.get(key), challenge.atol, challenge.rtol, matched_ratio
+                )
+            if not matched:
                 details.extend(
                     describe_mismatch(
-                        key, expected.get(key), actual.get(key), challenge.atol, challenge.rtol
+                        key,
+                        expected.get(key),
+                        actual.get(key),
+                        challenge.atol,
+                        challenge.rtol,
+                        use_matched_ratio=matched_ratio is not None,
                     )
                 )
 
