@@ -621,7 +621,9 @@ def outputs_match_with_ratio(
         return False
     if expected.shape != actual.shape or expected.dtype != actual.dtype:
         return False
-    if not torch.isfinite(actual).all() or not torch.isfinite(expected).all():
+    matching_infinities = torch.isinf(expected) & (expected == actual)
+    invalid = (~torch.isfinite(actual) | ~torch.isfinite(expected)) & ~matching_infinities
+    if invalid.any():
         return False
     if expected.numel() == 0:
         return True
@@ -709,10 +711,10 @@ def _describe_tensor_mismatch(
                 act = act.float()
             if use_matched_ratio:
                 diff = (exp.float() - act.float()).abs()
+                matching_infinities = torch.isinf(exp) & (exp == act)
                 mask = (
                     ((diff > atol) & (diff / (exp.float().abs() + 1e-8) > rtol))
-                    | ~torch.isfinite(act)
-                    | ~torch.isfinite(exp)
+                    | ((~torch.isfinite(act) | ~torch.isfinite(exp)) & ~matching_infinities)
                 )
             else:
                 mask = ~torch.isclose(exp, act, atol=atol, rtol=rtol)

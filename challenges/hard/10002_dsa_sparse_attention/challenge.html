@@ -1,7 +1,7 @@
 <p>DeepSeek Sparse Attention from FlashInfer Trace. This challenge covers 2 source configurations. Functional tests use a representative subset of these configurations.</p>
 
 <h2>Implementation Requirements</h2>
-<p>Gather latent and positional keys via the physical slot indices. Skip &minus;1. Add the latent and positional dot products, scale, apply softmax, and use the latent vectors as values. Report the base-2 log-sum-exp for each head.</p>
+<p>Gather latent and positional keys via the physical slot indices. Skip &minus;1. Add the latent and positional dot products, scale, apply softmax, and use the latent vectors as values. Report the base-2 log-sum-exp for each head. If a row has no valid indices, return a zero output and negative-infinity LSE.</p>
 <p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
 
 <h2>Inputs</h2>
@@ -33,7 +33,7 @@
 </ul>
 
 <h2>FlashInfer Trace Configurations</h2>
-<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<p>The source configurations are listed below. Functional tests use locally generated tensors and cover the configurations described above; selected test dimensions may come from source workloads.</p>
 <ul>
   <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/dsa_paged/dsa_sparse_attention_h16_ckv512_kpe64_topk2048_ps1.json"><code>dsa_sparse_attention_h16_ckv512_kpe64_topk2048_ps1</code></a>.</li>
   <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/dsa_paged/dsa_sparse_attention_h16_ckv512_kpe64_topk2048_ps64.json"><code>dsa_sparse_attention_h16_ckv512_kpe64_topk2048_ps64</code></a>. Workload <code>0f8137e0c871466f8b4bdce5bfd57658</code>.</li>

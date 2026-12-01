@@ -117,7 +117,10 @@ class Challenge(ChallengeBase):
         return self._make_case(1, 4096, 1, 0.07216878364870322, example=True)
 
     def generate_functional_test(self):
+        empty = self._make_case(1, 2, 64, 0.1352337788608801)
+        empty["sparse_indices"].fill_(-1)
         return [
+            empty,
             self._make_case(1, 4096, 1, 0.07216878364870322),
             self._make_case(64, 4096, 1, 0.07216878364870322),
             self._make_case(2, 4096, 1, 0.07216878364870322),

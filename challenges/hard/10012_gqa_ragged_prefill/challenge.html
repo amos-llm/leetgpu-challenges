@@ -1,7 +1,7 @@
-<p>Grouped Query Attention Ragged Prefill from FlashInfer Trace. This challenge covers 10 source configurations. Functional tests use a representative subset of these configurations.</p>
+<p>Grouped Query Attention Ragged Prefill from FlashInfer Trace. This challenge covers 10 source configurations.</p>
 
 <h2>Implementation Requirements</h2>
-<p>Use the offset arrays to identify each query segment and its associated key and value segment. Query heads map to KV heads in contiguous groups of equal size. Align each query segment with the end of the corresponding KV segment and mask future keys. Scale the logits, apply softmax, and accumulate the weighted values. Return the base-2 log-sum-exp of the same logits.</p>
+<p>Use the offset arrays to identify each query segment and its associated key and value segment. Query heads map to KV heads in contiguous groups of equal size. Align each query segment with the end of the corresponding KV segment and mask future keys. Scale the logits, apply softmax, and accumulate the weighted values. Return the base-2 log-sum-exp of the same logits. For a query with no visible keys, return a zero output and negative-infinity LSE.</p>
 <p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
 
 <h2>Inputs</h2>
@@ -32,7 +32,7 @@
 </ul>
 
 <h2>FlashInfer Trace Configurations</h2>
-<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<p>The source configurations are listed below. Functional tests use locally generated tensors and cover the configurations described above; selected test dimensions may come from source workloads.</p>
 <ul>
   <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h16_kv2_d128.json"><code>gqa_ragged_prefill_causal_h16_kv2_d128</code></a>. Workload <code>c0ec7b7c-eae3-4ead-ba71-351dc8fa735e</code>.</li>
   <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/gqa_ragged/gqa_ragged_prefill_causal_h20_kv4_d128.json"><code>gqa_ragged_prefill_causal_h20_kv4_d128</code></a>. Workload <code>e950f11a-c955-4943-a224-506955f5d665</code>.</li>

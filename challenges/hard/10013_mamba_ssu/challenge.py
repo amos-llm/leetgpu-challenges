@@ -141,7 +141,10 @@ class Challenge(ChallengeBase):
         return self._make_case(2, 64, 1, 4, example=True)
 
     def generate_functional_test(self):
+        padded = self._make_case(4, 64, 2, 4)
+        padded["state_batch_indices"][0] = -1
         return [
+            padded,
             self._make_case(2, 128, 1, 8),
             self._make_case(64, 128, 32, 8),
             self._make_case(4, 128, 2, 8),

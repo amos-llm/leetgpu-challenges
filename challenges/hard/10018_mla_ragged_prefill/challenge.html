@@ -1,7 +1,7 @@
 <p>Latent Attention Ragged Prefill from FlashInfer Trace. This challenge covers 2 source configurations. Functional tests use a representative subset of these configurations.</p>
 
 <h2>Implementation Requirements</h2>
-<p>Use the offset arrays to identify each query segment and its associated key and value segment. Align each query segment with the end of the corresponding KV segment and mask future keys. Scale the logits, apply softmax, and accumulate the weighted values. Return the base-2 log-sum-exp of the same logits.</p>
+<p>Use the offset arrays to identify each query segment and its associated key and value segment. Align each query segment with the end of the corresponding KV segment and mask future keys. Scale the logits, apply softmax, and accumulate the weighted values. Return the base-2 log-sum-exp of the same logits. For a query with no visible keys, return a zero output and negative-infinity LSE.</p>
 <p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
 
 <h2>Inputs</h2>
@@ -34,7 +34,7 @@
 </ul>
 
 <h2>FlashInfer Trace Configurations</h2>
-<p>Each source configuration appears in the functional tests. Test tensors are generated locally. Where a source definition includes workloads, the selected test dimensions come from those workloads.</p>
+<p>The source configurations are listed below. Functional tests use locally generated tensors and cover the configurations described above; selected test dimensions may come from source workloads.</p>
 <ul>
   <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/mla_ragged/mla_ragged_prefill_causal_h16_qk192_vo128.json"><code>mla_ragged_prefill_causal_h16_qk192_vo128</code></a>. Workload <code>4060705f-5f0f-4c1e-9970-565f861ce13d</code>.</li>
   <li><a href="https://huggingface.co/datasets/flashinfer-ai/flashinfer-trace/blob/da915083d4c7c5e61aa3005e3d17ae488e0fc71c/definitions/mla_ragged/mla_ragged_prefill_causal_h8_qk192_vo128.json"><code>mla_ragged_prefill_causal_h8_qk192_vo128</code></a>.</li>

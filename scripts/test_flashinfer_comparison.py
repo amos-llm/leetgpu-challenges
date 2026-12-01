@@ -23,6 +23,12 @@ class FlashInferComparisonTest(unittest.TestCase):
         self.assertFalse(
             compare(torch.tensor([0.0]), torch.tensor([float("nan")]), 0.01, 0.01, 0.95)
         )
+        neg_inf = torch.tensor([float("-inf")])
+        self.assertTrue(compare(neg_inf, neg_inf.clone(), 0.01, 0.01, 1.0))
+        self.assertFalse(compare(neg_inf, torch.tensor([float("inf")]), 0.01, 0.01, 0.95))
+        self.assertFalse(compare(neg_inf, torch.tensor([0.0]), 0.01, 0.01, 0.95))
+        nan = torch.tensor([float("nan")])
+        self.assertFalse(compare(nan, nan.clone(), 0.01, 0.01, 0.95))
         self.assertFalse(compare(torch.ones(2), torch.ones(1), 0.01, 0.01, 1.0))
         self.assertFalse(
             compare(torch.ones(1), torch.ones(1, dtype=torch.float16), 0.01, 0.01, 1.0)

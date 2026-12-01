@@ -149,7 +149,13 @@ class Challenge(ChallengeBase):
         return self._make_case(1, 16, 1, 16, 2, 0.08838834764831843, example=True)
 
     def generate_functional_test(self):
+        ragged = self._make_case(4, 16, 6, 16, 4, 0.08838834764831843)
+        ragged["qo_indptr"] = torch.tensor([0, 1, 3, 4], dtype=torch.int32, device=self.device)
+        ragged["kv_indptr"] = torch.tensor([0, 0, 4, 6], dtype=torch.int32, device=self.device)
+        ragged["max_seqlen_q"] = 2
+        ragged["max_seqlen_k"] = 4
         return [
+            ragged,
             self._make_case(1, 16, 1, 16, 2, 0.08838834764831843),
             self._make_case(467, 16, 12947, 16, 16, 0.08838834764831843),
             self._make_case(43, 16, 43, 16, 2, 0.08838834764831843),
