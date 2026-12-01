@@ -16,6 +16,7 @@
   <li><code>b</code> bfloat16 <code>[total_seq_len, num_v_heads]</code>. Update gate input from projection. beta = sigmoid(b).</li>
   <li><code>cu_seqlens</code> int64 <code>[len_cu_seqlens]</code>. Cumulative sequence lengths for variable-length batching.</li>
   <li><code>scale</code> float32 <code>scalar</code>. Scale factor. Default is 1/sqrt(head_size).</li>
+  <li><code>max_seqlen</code> int32 scalar. Maximum sequence length in the batch.</li>
 </ul>
 
 <h2>Outputs</h2>
@@ -25,13 +26,13 @@
 </ul>
 
 <h2>Example</h2>
-<p>Use <code>total_seq_len</code> = 6, <code>num_q_heads</code> = 4, <code>num_k_heads</code> = 4, <code>num_v_heads</code> = 8, <code>num_seqs</code> = 1, <code>len_cu_seqlens</code> = 2. With zero activations and zero state or expert weights, the outputs are zero.</p>
+<p>Use <code>total_seq_len</code> = 6, <code>num_q_heads</code> = 4, <code>num_k_heads</code> = 4, <code>num_v_heads</code> = 8, <code>num_seqs</code> = 1, <code>len_cu_seqlens</code> = 2, <code>max_seqlen</code> = 6. With zero activations and zero state or expert weights, the outputs are zero.</p>
 
 <h2>Constraints</h2>
 <ul>
   <li><code>head_size</code> = 128.</li>
   <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
-  <li>Performance is measured with <code>total_seq_len</code> = 1,024, <code>num_q_heads</code> = 16, <code>num_k_heads</code> = 16, <code>num_v_heads</code> = 32, <code>num_seqs</code> = 64, <code>len_cu_seqlens</code> = 65, <code>scale</code> = 0.08838834764831845.</li>
+  <li>Performance is measured with <code>total_seq_len</code> = 1,024, <code>num_q_heads</code> = 16, <code>num_k_heads</code> = 16, <code>num_v_heads</code> = 32, <code>num_seqs</code> = 64, <code>len_cu_seqlens</code> = 65, <code>max_seqlen</code> = 16, <code>scale</code> = 0.08838834764831845.</li>
 </ul>
 
 <h2>FlashInfer Trace Configurations</h2>

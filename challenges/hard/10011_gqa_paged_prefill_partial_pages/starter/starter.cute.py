@@ -24,5 +24,7 @@ def solve(
     len_indptr: cute.Int32,
     num_kv_indices: cute.Int32,
     last_page_lengths: cute.Int32,
+    max_seqlen_q: cute.Int32,
+    max_seqlen_k: cute.Int32,
 ):
     pass

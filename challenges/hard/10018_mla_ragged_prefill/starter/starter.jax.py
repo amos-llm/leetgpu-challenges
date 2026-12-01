@@ -16,6 +16,8 @@ def solve(
     total_kv: int,
     num_kv_heads: int,
     len_indptr: int,
+    max_seqlen_q: int,
+    max_seqlen_k: int,
 ) -> tuple[jax.Array, jax.Array]:
     # return output tensor directly
     pass

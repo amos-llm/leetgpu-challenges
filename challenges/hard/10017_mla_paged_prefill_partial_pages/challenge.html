@@ -15,6 +15,8 @@
   <li><code>kv_indices</code> int32 <code>[num_kv_indices]</code>. Page indices for KV cache lookups.</li>
   <li><code>kv_last_page_len</code> int32 <code>[batch_size]</code>. Number of valid tokens in the last page for each sequence.</li>
   <li><code>sm_scale</code> float32 <code>scalar</code>. Softmax scale. Default is (1/sqrt(128 + 64) = 1/sqrt(192)), based on head dimensions before matrix absorption.</li>
+  <li><code>max_seqlen_q</code> int32 scalar. Maximum query sequence length in the batch.</li>
+  <li><code>max_seqlen_k</code> int32 scalar. Maximum KV sequence length in tokens in the batch.</li>
 </ul>
 
 <h2>Outputs</h2>
@@ -33,7 +35,7 @@
   <li><code>head_dim_kpe</code> = 64.</li>
   <li><code>page_size</code> = 64.</li>
   <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
-  <li>Performance is measured with <code>total_q</code> = 1,024, <code>num_pages</code> = 258, <code>len_indptr</code> = 65, <code>num_kv_indices</code> = 256, <code>batch_size</code> = 64, <code>sm_scale</code> = 0.07216878364870322.</li>
+  <li>Performance is measured with <code>total_q</code> = 1,024, <code>num_pages</code> = 258, <code>len_indptr</code> = 65, <code>num_kv_indices</code> = 256, <code>batch_size</code> = 64, <code>sm_scale</code> = 0.07216878364870322, <code>max_seqlen_q</code> = 16, <code>max_seqlen_k</code> = 224</li>
 </ul>
 
 <h2>FlashInfer Trace Configurations</h2>

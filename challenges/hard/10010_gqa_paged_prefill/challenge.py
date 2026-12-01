@@ -34,6 +34,8 @@ class Challenge(ChallengeBase):
         num_kv_heads,
         len_indptr,
         num_kv_indices,
+        max_seqlen_q,
+        max_seqlen_k,
     ):
         page_size = 1
         assert q.shape == (total_q, num_qo_heads, head_dim)
@@ -101,6 +103,8 @@ class Challenge(ChallengeBase):
             "num_kv_heads": (ctypes.c_int32, "in"),
             "len_indptr": (ctypes.c_int32, "in"),
             "num_kv_indices": (ctypes.c_int32, "in"),
+            "max_seqlen_q": (ctypes.c_int32, "in"),
+            "max_seqlen_k": (ctypes.c_int32, "in"),
         }
 
     def _input(self, shape, dtype, example):
@@ -129,6 +133,12 @@ class Challenge(ChallengeBase):
         kv_indptr = kv_offsets.to(torch.int32)
 
         qo_indptr = (kv_offsets * total_q // num_kv_indices).to(torch.int32)
+        kv_offsets_host = [i * num_kv_indices // sequences for i in range(len_indptr)]
+        qo_offsets_host = [offset * total_q // num_kv_indices for offset in kv_offsets_host]
+        q_lengths = [b - a for a, b in zip(qo_offsets_host, qo_offsets_host[1:])]
+        kv_lengths = [b - a for a, b in zip(kv_offsets_host, kv_offsets_host[1:])]
+        max_seqlen_q = max(q_lengths)
+        max_seqlen_k = max(kv_lengths)
 
         page_ids = torch.arange(num_kv_indices, device=device, dtype=torch.int32)
         page_start = 0 if example else torch.randint(num_pages, (), device=device)
@@ -160,6 +170,8 @@ class Challenge(ChallengeBase):
             "num_kv_heads": num_kv_heads,
             "len_indptr": len_indptr,
             "num_kv_indices": num_kv_indices,
+            "max_seqlen_q": max_seqlen_q,
+            "max_seqlen_k": max_seqlen_k,
         }
 
     def generate_example_test(self):

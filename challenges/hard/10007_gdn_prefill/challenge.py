@@ -37,6 +37,7 @@ class Challenge(ChallengeBase):
         num_v_heads,
         num_seqs,
         len_cu_seqlens,
+        max_seqlen,
     ):
         head_size = 128
         assert q.shape == (total_seq_len, num_q_heads, head_size)
@@ -125,6 +126,7 @@ class Challenge(ChallengeBase):
             "num_v_heads": (ctypes.c_int32, "in"),
             "num_seqs": (ctypes.c_int32, "in"),
             "len_cu_seqlens": (ctypes.c_int32, "in"),
+            "max_seqlen": (ctypes.c_int32, "in"),
         }
 
     def _input(self, shape, dtype, example):
@@ -190,6 +192,7 @@ class Challenge(ChallengeBase):
             "num_v_heads": num_v_heads,
             "num_seqs": num_seqs,
             "len_cu_seqlens": len_cu_seqlens,
+            "max_seqlen": (total_seq_len + num_seqs - 1) // num_seqs,
         }
 
     def generate_example_test(self):

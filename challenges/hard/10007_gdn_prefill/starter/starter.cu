@@ -8,4 +8,4 @@ extern "C" void solve(const __nv_bfloat16* q, const __nv_bfloat16* k, const __nv
                       const float* dt_bias, const __nv_bfloat16* b, const int64_t* cu_seqlens,
                       float scale, __nv_bfloat16* output, float* new_state, int32_t total_seq_len,
                       int32_t num_q_heads, int32_t num_k_heads, int32_t num_v_heads,
-                      int32_t num_seqs, int32_t len_cu_seqlens) {}
+                      int32_t num_seqs, int32_t len_cu_seqlens, int32_t max_seqlen) {}

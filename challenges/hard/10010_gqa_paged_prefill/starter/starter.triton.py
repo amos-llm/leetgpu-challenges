@@ -21,5 +21,7 @@ def solve(
     num_kv_heads: int,
     len_indptr: int,
     num_kv_indices: int,
+    max_seqlen_q: int,
+    max_seqlen_k: int,
 ):
     pass

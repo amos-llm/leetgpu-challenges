@@ -18,6 +18,8 @@ def solve(
     num_pages: int,
     len_indptr: int,
     num_kv_indices: int,
+    max_seqlen_q: int,
+    max_seqlen_k: int,
 ) -> tuple[jax.Array, jax.Array]:
     # return output tensor directly
     pass

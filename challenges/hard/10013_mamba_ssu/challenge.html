@@ -6,21 +6,21 @@
 
 <h2>Inputs</h2>
 <ul>
-  <li><code>state</code> bfloat16 <code>[state_cache_size, nheads, head_dim, dstate]</code>. Paged SSM state cache. Indexed by state_batch_indices. Updated in-place.</li>
+  <li><code>state</code> bfloat16 <code>[state_cache_size, nheads, head_dim, dstate]</code>. Input SSM state cache, indexed by state_batch_indices.</li>
   <li><code>x</code> bfloat16 <code>[batch_size, nheads, head_dim]</code>. Input features (hidden states after in_proj and split).</li>
   <li><code>dt</code> bfloat16 <code>[batch_size, nheads, head_dim]</code>. Time step (delta) before softplus. Applied as softplus(dt + dt_bias).</li>
-  <li><code>A</code> float32 <code>[nheads, head_dim, dstate]</code>. Decay matrix (negative values). With TIE_HDIM=True (NemotronH), has strides (1,0,0): one scalar per head. In non-TIE_HDIM mode, each element is independent.</li>
+  <li><code>A</code> float32 <code>[nheads, head_dim, dstate]</code>. Decay matrix (negative values).</li>
   <li><code>B</code> bfloat16 <code>[batch_size, ngroups, dstate]</code>. B gate (input-dependent). Shared across nheads/ngroups=16 heads per group.</li>
   <li><code>C</code> bfloat16 <code>[batch_size, ngroups, dstate]</code>. C gate (input-dependent). Shared across nheads/ngroups=16 heads per group.</li>
-  <li><code>D</code> bfloat16 <code>[nheads, head_dim]</code>. Skip connection weight. With TIE_HDIM=True, has strides (1,0): one scalar per head.</li>
-  <li><code>dt_bias</code> bfloat16 <code>[nheads, head_dim]</code>. Dt bias added before softplus. With TIE_HDIM=True, has strides (1,0): one scalar per head.</li>
+  <li><code>D</code> bfloat16 <code>[nheads, head_dim]</code>. Skip connection weight.</li>
+  <li><code>dt_bias</code> bfloat16 <code>[nheads, head_dim]</code>. Dt bias added before softplus.</li>
   <li><code>state_batch_indices</code> int32 <code>[batch_size]</code>. Slot index into state cache for each batch element. -1 (PAD_SLOT_ID) skips update.</li>
 </ul>
 
 <h2>Outputs</h2>
 <ul>
   <li><code>output</code> bfloat16 <code>[batch_size, nheads, head_dim]</code>. SSM output. y[b,h,d] = sum_s(state[slot,h,d,s] * C[b,g,s]) + x[b,h,d] * D[h,d].</li>
-  <li><code>new_state</code> bfloat16 <code>[state_cache_size, nheads, head_dim, dstate]</code>. Updated SSM state cache (same tensor as input state, modified in-place for non-PAD slots).</li>
+  <li><code>new_state</code> bfloat16 <code>[state_cache_size, nheads, head_dim, dstate]</code>. Updated SSM state cache, written to a separate output buffer. Input <code>state</code> is read-only.</li>
 </ul>
 
 <h2>Example</h2>
@@ -30,6 +30,7 @@
 <ul>
   <li><code>head_dim</code> = 64.</li>
   <li><code>dstate</code> = 128.</li>
+  <li>All input and output tensors are contiguous in row-major order.</li>
   <li>Performance is measured with <code>state_cache_size</code> = 64, <code>nheads</code> = 128, <code>batch_size</code> = 32, <code>ngroups</code> = 8.</li>
 </ul>
 

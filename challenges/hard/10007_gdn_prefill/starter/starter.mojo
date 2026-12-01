@@ -22,5 +22,6 @@ def solve(
     num_v_heads: Int32,
     num_seqs: Int32,
     len_cu_seqlens: Int32,
+    max_seqlen: Int32,
 ) raises:
     pass

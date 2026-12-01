@@ -23,5 +23,6 @@ def solve(
     num_v_heads: int,
     num_seqs: int,
     len_cu_seqlens: int,
+    max_seqlen: int,
 ):
     pass

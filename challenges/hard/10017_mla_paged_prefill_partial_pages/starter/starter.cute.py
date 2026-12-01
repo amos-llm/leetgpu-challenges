@@ -22,5 +22,7 @@ def solve(
     len_indptr: cute.Int32,
     num_kv_indices: cute.Int32,
     batch_size: cute.Int32,
+    max_seqlen_q: cute.Int32,
+    max_seqlen_k: cute.Int32,
 ):
     pass

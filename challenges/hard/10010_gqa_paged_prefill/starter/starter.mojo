@@ -20,5 +20,7 @@ def solve(
     num_kv_heads: Int32,
     len_indptr: Int32,
     num_kv_indices: Int32,
+    max_seqlen_q: Int32,
+    max_seqlen_k: Int32,
 ) raises:
     pass

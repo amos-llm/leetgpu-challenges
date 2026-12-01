@@ -12,6 +12,8 @@
   <li><code>qo_indptr</code> int32 <code>[len_indptr]</code>. Query offsets for each sequence.</li>
   <li><code>kv_indptr</code> int32 <code>[len_indptr]</code>. Key-value offsets for each sequence.</li>
   <li><code>sm_scale</code> float32 <code>scalar</code>. Softmax scale. Default is 1/sqrt(qk_dim) = 1/sqrt(192).</li>
+  <li><code>max_seqlen_q</code> int32 scalar. Maximum query sequence length in the batch.</li>
+  <li><code>max_seqlen_k</code> int32 scalar. Maximum KV sequence length in tokens in the batch.</li>
 </ul>
 
 <h2>Outputs</h2>
@@ -28,7 +30,7 @@
   <li><code>qk_dim</code> = 192.</li>
   <li><code>vo_dim</code> = 128.</li>
   <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
-  <li>Performance is measured with <code>total_q</code> = 467, <code>num_qo_heads</code> = 16, <code>total_kv</code> = 12,947, <code>num_kv_heads</code> = 16, <code>len_indptr</code> = 16, <code>sm_scale</code> = 0.08838834764831843.</li>
+  <li>Performance is measured with <code>total_q</code> = 467, <code>num_qo_heads</code> = 16, <code>total_kv</code> = 12,947, <code>num_kv_heads</code> = 16, <code>len_indptr</code> = 16, <code>sm_scale</code> = 0.08838834764831843, <code>max_seqlen_q</code> = 32, <code>max_seqlen_k</code> = 864</li>
 </ul>
 
 <h2>FlashInfer Trace Configurations</h2>

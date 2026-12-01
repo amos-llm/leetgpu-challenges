@@ -18,5 +18,7 @@ def solve(
     total_kv: cute.Int32,
     num_kv_heads: cute.Int32,
     len_indptr: cute.Int32,
+    max_seqlen_q: cute.Int32,
+    max_seqlen_k: cute.Int32,
 ):
     pass

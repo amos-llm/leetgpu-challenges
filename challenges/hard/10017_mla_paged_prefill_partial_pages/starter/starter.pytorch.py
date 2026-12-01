@@ -20,5 +20,7 @@ def solve(
     len_indptr: int,
     num_kv_indices: int,
     batch_size: int,
+    max_seqlen_q: int,
+    max_seqlen_k: int,
 ):
     pass

@@ -12,6 +12,8 @@
   <li><code>qo_indptr</code> int32 <code>[len_indptr]</code>. Query offsets for each sequence.</li>
   <li><code>kv_indptr</code> int32 <code>[len_indptr]</code>. Key-value offsets for each sequence.</li>
   <li><code>sm_scale</code> float32 <code>scalar</code>. Softmax scale. Default is (1/sqrt(head_dim)).</li>
+  <li><code>max_seqlen_q</code> int32 <code>scalar</code>. Maximum query segment length.</li>
+  <li><code>max_seqlen_k</code> int32 <code>scalar</code>. Maximum key-value segment length.</li>
 </ul>
 
 <h2>Outputs</h2>
@@ -21,12 +23,12 @@
 </ul>
 
 <h2>Example</h2>
-<p>Use <code>total_q</code> = 1, <code>num_qo_heads</code> = 8, <code>head_dim</code> = 256, <code>total_kv</code> = 1, <code>num_kv_heads</code> = 1, <code>len_indptr</code> = 2. Set query and cache values to zero. The weighted output is zero. Each finite LSE is log base 2 of the number of valid keys.</p>
+<p>Use <code>total_q</code> = 1, <code>num_qo_heads</code> = 8, <code>head_dim</code> = 256, <code>total_kv</code> = 1, <code>num_kv_heads</code> = 1, <code>len_indptr</code> = 2, <code>max_seqlen_q</code> = 1, and <code>max_seqlen_k</code> = 1. Set query and cache values to zero. The weighted output is zero. Each finite LSE is log base 2 of the number of valid keys.</p>
 
 <h2>Constraints</h2>
 <ul>
   <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
-  <li>Performance is measured with <code>total_q</code> = 2,259, <code>num_qo_heads</code> = 24, <code>head_dim</code> = 128, <code>total_kv</code> = 2,259, <code>num_kv_heads</code> = 8, <code>len_indptr</code> = 4, <code>sm_scale</code> = 0.08838834764831843.</li>
+  <li>Performance is measured with <code>total_q</code> = 2,259, <code>num_qo_heads</code> = 24, <code>head_dim</code> = 128, <code>total_kv</code> = 2,259, <code>num_kv_heads</code> = 8, <code>len_indptr</code> = 4, <code>max_seqlen_q</code> = 753, <code>max_seqlen_k</code> = 753, <code>sm_scale</code> = 0.08838834764831843.</li>
 </ul>
 
 <h2>FlashInfer Trace Configurations</h2>

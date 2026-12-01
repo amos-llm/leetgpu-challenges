@@ -31,6 +31,8 @@ class Challenge(ChallengeBase):
         total_kv,
         num_kv_heads,
         len_indptr,
+        max_seqlen_q,
+        max_seqlen_k,
     ):
         qk_dim = 192
         vo_dim = 128
@@ -93,6 +95,8 @@ class Challenge(ChallengeBase):
             "total_kv": (ctypes.c_int32, "in"),
             "num_kv_heads": (ctypes.c_int32, "in"),
             "len_indptr": (ctypes.c_int32, "in"),
+            "max_seqlen_q": (ctypes.c_int32, "in"),
+            "max_seqlen_k": (ctypes.c_int32, "in"),
         }
 
     def _input(self, shape, dtype, example):
@@ -112,6 +116,12 @@ class Challenge(ChallengeBase):
         kv_indptr = kv_offsets.to(torch.int32)
 
         qo_indptr = (kv_offsets * total_q // total_kv).to(torch.int32)
+        kv_offsets_host = [i * total_kv // sequences for i in range(len_indptr)]
+        qo_offsets_host = [offset * total_q // total_kv for offset in kv_offsets_host]
+        q_lengths = [b - a for a, b in zip(qo_offsets_host, qo_offsets_host[1:])]
+        kv_lengths = [b - a for a, b in zip(kv_offsets_host, kv_offsets_host[1:])]
+        max_seqlen_q = max(q_lengths)
+        max_seqlen_k = max(kv_lengths)
         q = self._input((total_q, num_qo_heads, qk_dim), torch.bfloat16, example)
         k = self._input((total_kv, num_kv_heads, qk_dim), torch.bfloat16, example)
         v = self._input((total_kv, num_kv_heads, vo_dim), torch.bfloat16, example)
@@ -131,6 +141,8 @@ class Challenge(ChallengeBase):
             "total_kv": total_kv,
             "num_kv_heads": num_kv_heads,
             "len_indptr": len_indptr,
+            "max_seqlen_q": max_seqlen_q,
+            "max_seqlen_k": max_seqlen_k,
         }
 
     def generate_example_test(self):
