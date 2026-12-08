@@ -44,8 +44,8 @@ def gqa_ragged_prefill_kernel(
     mQ: cute.Tensor,
     mK: cute.Tensor,
     mV: cute.Tensor,
-    mCuSeqlensQ: cute.Tensor,
-    mCuSeqlensK: cute.Tensor,
+    mQO_indptr: cute.Tensor,
+    mKV_indptr: cute.Tensor,
     softmax_scale_log2: cute.Float32,
     mO: cute.Tensor,
     mLse: cute.Tensor,
@@ -62,8 +62,8 @@ def gqa_ragged_prefill_kernel(
     tidx, _, _ = cute.arch.thread_idx()
     m_block, batch_idx, head_idx = cute.arch.block_idx()
 
-    q_offset = mCuSeqlensQ[batch_idx]
-    seqlen_q = mCuSeqlensQ[batch_idx + 1] - q_offset
+    q_offset = mQO_indptr[batch_idx]
+    seqlen_q = mQO_indptr[batch_idx + 1] - q_offset
     q_block_start = m_block * M_BLOCK_SIZE
     if q_block_start >= seqlen_q:
         nvvm.exit()
@@ -77,8 +77,8 @@ def gqa_ragged_prefill_kernel(
     sV = smem.allocate_tensor(dtype, sKV_layout, byte_alignment=16)
     sVt = cute.make_tensor(sV.iterator, cute.select(sV.layout, mode=[1, 0]))
 
-    kv_offset = mCuSeqlensK[batch_idx]
-    seqlen_kv = mCuSeqlensK[batch_idx + 1] - kv_offset
+    kv_offset = mKV_indptr[batch_idx]
+    seqlen_kv = mKV_indptr[batch_idx + 1] - kv_offset
     kv_head_idx = head_idx // (mQ.shape[1] // mK.shape[1])
 
     mQ = cute.make_tensor(
