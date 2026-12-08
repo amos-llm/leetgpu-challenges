@@ -25,13 +25,13 @@
 </ul>
 
 <h2>Example</h2>
-<p>Use <code>total_q</code> = 4, <code>num_qo_heads</code> = 32, <code>head_dim</code> = 64, <code>num_pages</code> = 1, <code>num_kv_heads</code> = 8, <code>len_indptr</code> = 2, <code>num_kv_indices</code> = 4, <code>last_page_lengths</code> = 2. Set query and cache values to zero. The weighted output is zero. Each finite LSE is log base 2 of the number of valid keys.</p>
+<p>Use <code>total_q</code> = 4, <code>num_qo_heads</code> = 32, <code>head_dim</code> = 64, <code>num_pages</code> = 6, <code>num_kv_heads</code> = 8, <code>len_indptr</code> = 2, <code>num_kv_indices</code> = 4, <code>last_page_lengths</code> = 2. Set query and cache values to zero. The weighted output is zero. Each finite LSE is log base 2 of the number of valid keys.</p>
 
 <h2>Constraints</h2>
 <ul>
   <li><code>page_size</code> = 64.</li>
   <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
-  <li>Performance is measured with <code>total_q</code> = 170, <code>num_qo_heads</code> = 24, <code>head_dim</code> = 128, <code>num_pages</code> = 1,142, <code>num_kv_heads</code> = 8, <code>len_indptr</code> = 2, <code>num_kv_indices</code> = 170, <code>last_page_lengths</code> = 2, <code>sm_scale</code> = 0.08838834764831843, <code>max_seqlen_q</code> = 170, <code>max_seqlen_k</code> = 10,848</li>
+  <li>Performance is measured with <code>total_q</code> = 170, <code>num_qo_heads</code> = 24, <code>head_dim</code> = 128, <code>num_pages</code> = 1,142, <code>num_kv_heads</code> = 8, <code>len_indptr</code> = 2, <code>num_kv_indices</code> = 170, <code>last_page_lengths</code> = 2, <code>sm_scale</code> = 0.08838834764831843, <code>max_seqlen_q</code> = 170, <code>max_seqlen_k</code> = 10,817</li>
 </ul>
 
 <h2>FlashInfer Trace Configurations</h2>

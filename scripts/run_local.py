@@ -912,33 +912,38 @@ def _run_framework(
             continue
 
         details: List[str] = []
-        checked: List[str] = []
-        for key in out_keys or list(expected):
-            checked.append(key)
-            matched_ratio = getattr(challenge.instance, "required_matched_ratio", None)
-            if matched_ratio is None:
-                matched = outputs_match(
-                    expected.get(key), actual.get(key), challenge.atol, challenge.rtol
-                )
-            else:
-                matched = outputs_match_with_ratio(
-                    expected.get(key),
-                    actual.get(key),
-                    challenge.atol,
-                    challenge.rtol,
-                    matched_ratio,
-                )
+        checked: List[str] = list(out_keys or list(expected))
+        verifier = getattr(challenge.instance, "verify_outputs", None)
+        if verifier is not None:
+            matched, custom_details = verifier(base, expected, actual)
             if not matched:
-                details.extend(
-                    describe_mismatch(
-                        key,
+                details.extend(custom_details or ["custom verification failed"])
+        else:
+            for key in checked:
+                matched_ratio = getattr(challenge.instance, "required_matched_ratio", None)
+                if matched_ratio is None:
+                    matched = outputs_match(
+                        expected.get(key), actual.get(key), challenge.atol, challenge.rtol
+                    )
+                else:
+                    matched = outputs_match_with_ratio(
                         expected.get(key),
                         actual.get(key),
                         challenge.atol,
                         challenge.rtol,
-                        use_matched_ratio=matched_ratio is not None,
+                        matched_ratio,
                     )
-                )
+                if not matched:
+                    details.extend(
+                        describe_mismatch(
+                            key,
+                            expected.get(key),
+                            actual.get(key),
+                            challenge.atol,
+                            challenge.rtol,
+                            use_matched_ratio=matched_ratio is not None,
+                        )
+                    )
 
         if not options.summary:
             ref_avg = sum(ref_times) / len(ref_times)

@@ -2,8 +2,7 @@ import cutlass
 import cutlass.cute as cute
 
 
-# q, k, v, initial_state, initial_state_indices, A_log, a, dt_bias, b, output, final_state are
-# tensors on the GPU
+# q, k, v, initial_state, initial_state_indices, A_log, a, dt_bias, b, output are tensors on the GPU
 @cute.jit
 def solve(
     q: cute.Tensor,
@@ -17,7 +16,6 @@ def solve(
     b: cute.Tensor,
     scale: cute.Float32,
     output: cute.Tensor,
-    final_state: cute.Tensor,
     batch_size: cute.Int32,
     seq_len: cute.Int32,
     num_q_heads: cute.Int32,

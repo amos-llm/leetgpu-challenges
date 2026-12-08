@@ -1,12 +1,12 @@
 <p>Mamba Selective State Update from FlashInfer Trace. This challenge covers 2 source configurations. Functional tests use a representative subset of these configurations.</p>
 
 <h2>Implementation Requirements</h2>
-<p>Read the SSM state slot for each sequence. Apply softplus to the biased time step, exponentiate the decay, and update the slot with the input-dependent B gate. Project the updated state through C and add the D skip term. Copy the updated state into <code>new_state</code>.</p>
+<p>Read the SSM state slot for each sequence. Apply softplus to the biased time step, exponentiate the decay, and update the active slot of <code>state</code> in-place with the input-dependent B gate (leaving untouched and padded slots unmodified). Project the updated state through C and add the D skip term into <code>output</code> (with zero output for padded slots where <code>state_batch_indices[b] &lt; 0</code>).</p>
 <p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
 
 <h2>Inputs</h2>
 <ul>
-  <li><code>state</code> bfloat16 <code>[state_cache_size, nheads, head_dim, dstate]</code>. Input SSM state cache, indexed by state_batch_indices.</li>
+  <li><code>state</code> bfloat16 <code>[state_cache_size, nheads, head_dim, dstate]</code>. SSM state cache (updated in-place for active slots indexed by <code>state_batch_indices</code>).</li>
   <li><code>x</code> bfloat16 <code>[batch_size, nheads, head_dim]</code>. Input features (hidden states after in_proj and split).</li>
   <li><code>dt</code> bfloat16 <code>[batch_size, nheads, head_dim]</code>. Time step (delta) before softplus. Applied as softplus(dt + dt_bias).</li>
   <li><code>A</code> float32 <code>[nheads, head_dim, dstate]</code>. Decay matrix (negative values).</li>
@@ -19,8 +19,8 @@
 
 <h2>Outputs</h2>
 <ul>
+  <li><code>state</code> bfloat16 <code>[state_cache_size, nheads, head_dim, dstate]</code>. Updated SSM state cache (in-place).</li>
   <li><code>output</code> bfloat16 <code>[batch_size, nheads, head_dim]</code>. SSM output. y[b,h,d] = sum_s(state[slot,h,d,s] * C[b,g,s]) + x[b,h,d] * D[h,d].</li>
-  <li><code>new_state</code> bfloat16 <code>[state_cache_size, nheads, head_dim, dstate]</code>. Updated SSM state cache, written to a separate output buffer. Input <code>state</code> is read-only.</li>
 </ul>
 
 <h2>Example</h2>

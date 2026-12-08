@@ -1,7 +1,7 @@
 <p>DeepSeek FP8 Sparse Attention Indexer from FlashInfer Trace. This challenge covers one source configuration.</p>
 
 <h2>Implementation Requirements</h2>
-<p>Unpack the per-page FP8 key bytes and FP32 scale bytes. For each valid logical token, compute the query-head dot products, apply ReLU, then sum them with the head weights. Rank scores descending, breaking ties by logical token order. Return physical token IDs and fill unused slots with &minus;1.</p>
+<p>Unpack the per-page FP8 key bytes and FP32 scale bytes. For each valid logical token, compute the query-head dot products, apply ReLU, then sum them with the head weights. Select the top-K highest-scoring physical token IDs (output order among the selected tokens does not matter) and fill unused slots with &minus;1. Correctness is verified by set recall (&ge; 99%) against the FP32 reference, matching FlashInfer-Bench.</p>
 <p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
 
 <h2>Inputs</h2>
@@ -19,7 +19,7 @@
 </ul>
 
 <h2>Example</h2>
-<p>Use <code>batch_size</code> = 1, <code>num_pages</code> = 11,923, <code>max_num_pages</code> = 1. Set the query to zero. The first sequence selects its valid keys in logical order and fills any remaining slots with &minus;1.</p>
+<p>Use <code>batch_size</code> = 1, <code>num_pages</code> = 11,923, <code>max_num_pages</code> = 1. The sequence selects its 64 valid physical token IDs and fills the remaining 1,984 slots with &minus;1.</p>
 
 <h2>Constraints</h2>
 <ul>

@@ -124,7 +124,12 @@ class Challenge(ChallengeBase):
 
         page_counts = kv_indptr.diff()
         kv_last_page_len = torch.zeros((batch_size,), device=device, dtype=torch.int32)
-        kv_last_page_len[:sequences] = (page_counts > 0).int() * (page_size // 2)
+        if example:
+            last_choices = torch.full((sequences,), page_size // 2, device=device, dtype=torch.int32)
+        else:
+            pattern = torch.tensor([1, page_size // 2, page_size - 1, page_size], device=device, dtype=torch.int32)
+            last_choices = pattern[torch.arange(sequences, device=device) % len(pattern)]
+        kv_last_page_len[:sequences] = torch.where(page_counts > 0, last_choices, 0)
         q_nope = self._input((batch_size, num_qo_heads, head_dim_ckv), torch.bfloat16, example)
         q_pe = self._input((batch_size, num_qo_heads, head_dim_kpe), torch.bfloat16, example)
         ckv_cache = self._input((num_pages, page_size, head_dim_ckv), torch.bfloat16, example)

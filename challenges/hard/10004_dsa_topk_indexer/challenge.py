@@ -99,9 +99,54 @@ class Challenge(ChallengeBase):
             "max_num_pages": (ctypes.c_int32, "in"),
         }
 
+    def verify_outputs(self, case, expected, actual):
+        exp = expected.get("topk_indices")
+        act = actual.get("topk_indices")
+        if isinstance(act, (list, tuple)) and len(act) == 1:
+            act = act[0]
+        if not (isinstance(exp, torch.Tensor) and isinstance(act, torch.Tensor)):
+            return False, ["topk_indices: expected torch.Tensor output"]
+        if exp.shape != act.shape or exp.dtype != act.dtype:
+            return False, [
+                f"topk_indices: shape/dtype mismatch expected=({tuple(exp.shape)}, {exp.dtype}) "
+                f"actual=({tuple(act.shape)}, {act.dtype})"
+            ]
+        batch_size = int(case["batch_size"])
+        max_slot = int(case["num_pages"]) * 64
+        seq_lens = case["seq_lens"].tolist()
+        exp_cpu = exp.cpu().tolist()
+        act_cpu = act.cpu().tolist()
+        total_match = 0
+        total_count = 0
+        for b in range(batch_size):
+            actual_topk = min(2048, int(seq_lens[b]))
+            ref_set = set(exp_cpu[b][:actual_topk]) - {-1}
+            act_valid = [x for x in act_cpu[b] if x != -1]
+            if len(act_valid) != len(ref_set):
+                return False, [
+                    f"topk_indices: batch {b} expected {len(ref_set)} valid indices and "
+                    f"{2048 - len(ref_set)} padding (-1), got {len(act_valid)} valid indices"
+                ]
+            act_set = set(act_valid)
+            if len(act_set) != len(act_valid):
+                return False, [f"topk_indices: batch {b} contains duplicate token indices"]
+            if any(x < 0 or x >= max_slot for x in act_set):
+                return False, [
+                    f"topk_indices: batch {b} contains out-of-range token index (valid [0, {max_slot}))"
+                ]
+            total_match += len(ref_set & act_set)
+            total_count += len(ref_set)
+        recall = total_match / total_count if total_count > 0 else 1.0
+        if recall < 0.99:
+            return False, [
+                f"topk_indices: set recall {recall:.4f} ({total_match}/{total_count}) < 0.99"
+            ]
+        return True, []
+
     def _dense_input(self, shape, dtype, example):
         if example:
-            return torch.zeros(shape, dtype=dtype, device=self.device)
+            vals = torch.linspace(-1.0, 1.0, steps=shape[-1], dtype=dtype, device=self.device)
+            return vals.view(1, 1, -1).expand(shape).clone()
         return torch.randn(shape, dtype=dtype, device=self.device)
 
     def _make_case(self, batch_size, num_pages, max_num_pages, *, example=False):

@@ -73,7 +73,7 @@ class Challenge(ChallengeBase):
         q_exp = q.repeat_interleave(num_v_heads // num_q_heads, dim=1)
         k_exp = k.repeat_interleave(num_v_heads // num_k_heads, dim=1)
         output.zero_()
-        new_state.zero_()
+        new_state.copy_(state)
         for seq_idx in range(num_seqs):
             seq_start = int(cu_seqlens[seq_idx].item())
             seq_end = int(cu_seqlens[seq_idx + 1].item())

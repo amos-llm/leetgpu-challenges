@@ -132,7 +132,12 @@ class Challenge(ChallengeBase):
 
         page_counts = kv_indptr.diff()
         kv_last_page_len = torch.zeros((batch_size,), device=device, dtype=torch.int32)
-        kv_last_page_len[:sequences] = (page_counts > 0).int() * (page_size // 2)
+        if example:
+            last_choices = torch.full((sequences,), page_size // 2, device=device, dtype=torch.int32)
+        else:
+            pattern = torch.tensor([1, page_size // 2, page_size - 1, page_size], device=device, dtype=torch.int32)
+            last_choices = pattern[torch.arange(sequences, device=device) % len(pattern)]
+        kv_last_page_len[:sequences] = torch.where(page_counts > 0, last_choices, 0)
         q = self._input((batch_size, num_qo_heads, head_dim), torch.bfloat16, example)
         k_cache = self._input(
             (num_pages, page_size, num_kv_heads, head_dim), torch.bfloat16, example
@@ -171,7 +176,7 @@ class Challenge(ChallengeBase):
             self._make_case(1, 20, 128, 52, 4, 2, 51, 0.08838834764831843),
             self._make_case(1, 24, 128, 6, 8, 2, 4, 0.08838834764831845),
             self._make_case(1, 32, 128, 6, 16, 2, 4, 0.08838834764831845),
-            self._make_case(4096, 32, 128, 1, 4, 4097, 4096, 0.08838834764831843),
+            self._make_case(128, 32, 128, 2048, 4, 129, 1024, 0.08838834764831843),
             self._make_case(4, 32, 128, 349, 8, 5, 212, 0.08838834764831843),
             self._make_case(1, 32, 64, 66, 8, 2, 2, 0.08838834764831843),
             self._make_case(1, 32, 64, 120, 8, 2, 56, 0.08838834764831843),
@@ -179,4 +184,4 @@ class Challenge(ChallengeBase):
         ]
 
     def generate_performance_test(self):
-        return self._make_case(4096, 32, 128, 1, 4, 4097, 4096, 0.08838834764831843)
+        return self._make_case(128, 32, 128, 2048, 4, 129, 1024, 0.08838834764831843)

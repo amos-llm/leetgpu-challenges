@@ -28,7 +28,7 @@
 <ul>
   <li><code>page_size</code> = 64.</li>
   <li>Offset arrays begin at zero, are nondecreasing, and end at the number of rows or page IDs they index.</li>
-  <li>Performance is measured with <code>batch_size</code> = 4,096, <code>num_qo_heads</code> = 32, <code>head_dim</code> = 128, <code>num_pages</code> = 1, <code>num_kv_heads</code> = 4, <code>len_indptr</code> = 4,097, <code>num_kv_indices</code> = 4,096, <code>sm_scale</code> = 0.08838834764831843.</li>
+  <li>Performance is measured with <code>batch_size</code> = 128, <code>num_qo_heads</code> = 32, <code>head_dim</code> = 128, <code>num_pages</code> = 2,048, <code>num_kv_heads</code> = 4, <code>len_indptr</code> = 129, <code>num_kv_indices</code> = 1,024, <code>sm_scale</code> = 0.08838834764831843.</li>
 </ul>
 
 <h2>FlashInfer Trace Configurations</h2>

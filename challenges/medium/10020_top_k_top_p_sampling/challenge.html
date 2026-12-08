@@ -1,7 +1,7 @@
 <p>Batched Top K Top P Sampling from FlashInfer Trace. This challenge covers 9 source configurations. Functional tests use a representative subset of these configurations.</p>
 
 <h2>Implementation Requirements</h2>
-<p>Sort probabilities in descending order, breaking ties by ascending token ID. Keep the first <code>top_k</code> tokens. Values outside the open interval <code>(0, vocab_size)</code> keep the full vocabulary. For <code>0 &lt; top_p &lt; 1</code>, keep the prefix through the first cumulative mass strictly above <code>top_p</code> times the retained mass. A threshold of zero selects the leading token. Multiply the remaining mass by the supplied uniform sample. Return the token at the first cumulative sum strictly greater than that target.</p>
+<p>For each row, first keep the <code>top_k</code> highest-probability tokens (values outside <code>(0, vocab_size)</code> keep the full vocabulary). Then for <code>0 &lt; top_p &lt; 1</code>, keep the smallest highest-probability prefix whose cumulative mass reaches or exceeds <code>top_p</code> times the retained mass (<code>top_p &le; 0</code> selects the argmax token). Renormalize the retained probabilities and draw one token using the supplied uniform sample in <code>[0, 1)</code> via inverse-CDF sampling. Any valid token ordering for the CDF scan (e.g., token-ID order, pivot/rejection sampling, or descending order in FP32/FP64) is accepted. Correctness is verified by checking valid filtered support on every row and empirical distribution TVD (&le; 0.05) on repeated-distribution batches.</p>
 <p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
 
 <h2>Inputs</h2>

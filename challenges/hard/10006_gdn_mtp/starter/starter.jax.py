@@ -21,6 +21,6 @@ def solve(
     num_k_heads: int,
     num_v_heads: int,
     pool_size: int,
-) -> tuple[jax.Array, jax.Array]:
+) -> jax.Array:
     # return output tensor directly
     pass

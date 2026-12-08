@@ -3,8 +3,7 @@ import triton
 import triton.language as tl
 
 
-# q, k, v, initial_state, initial_state_indices, A_log, a, dt_bias, b, output, final_state are
-# tensors on the GPU
+# q, k, v, initial_state, initial_state_indices, A_log, a, dt_bias, b, output are tensors on the GPU
 def solve(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -17,7 +16,6 @@ def solve(
     b: torch.Tensor,
     scale: float,
     output: torch.Tensor,
-    final_state: torch.Tensor,
     batch_size: int,
     seq_len: int,
     num_q_heads: int,

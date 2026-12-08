@@ -30,7 +30,6 @@ class Challenge(ChallengeBase):
         b,
         scale,
         output,
-        final_state,
         batch_size,
         seq_len,
         num_q_heads,
@@ -59,8 +58,6 @@ class Challenge(ChallengeBase):
         assert b.dtype == torch.bfloat16
         assert output.shape == (batch_size, seq_len, num_v_heads, head_size)
         assert output.dtype == torch.bfloat16
-        assert final_state.shape == (pool_size, num_v_heads, head_size, head_size)
-        assert final_state.dtype == torch.float32
 
         if scale is None or scale == 0.0:
             scale = 1.0 / math.sqrt(head_size)
@@ -93,7 +90,6 @@ class Challenge(ChallengeBase):
                     h_state = old_state - state_remove + state_update
                     output[b_idx, t, h_idx] = (scale * (q_h @ h_state)).to(torch.bfloat16)
                     state_HVK[h_idx] = h_state
-        final_state.copy_(initial_state)
 
     def get_solve_signature(self):
         return {
@@ -108,7 +104,6 @@ class Challenge(ChallengeBase):
             "b": (ctypes.POINTER(ctypes.c_uint16), "in"),
             "scale": (ctypes.c_float, "in"),
             "output": (ctypes.POINTER(ctypes.c_uint16), "out"),
-            "final_state": (ctypes.POINTER(ctypes.c_float), "out"),
             "batch_size": (ctypes.c_int32, "in"),
             "seq_len": (ctypes.c_int32, "in"),
             "num_q_heads": (ctypes.c_int32, "in"),
@@ -162,7 +157,6 @@ class Challenge(ChallengeBase):
         dt_bias = self._input((num_v_heads,), torch.float32, example)
         b = self._input((batch_size, seq_len, num_v_heads), torch.bfloat16, example)
         output = OutTensor((batch_size, seq_len, num_v_heads, head_size), dtype="bfloat16")
-        final_state = OutTensor((pool_size, num_v_heads, head_size, head_size), dtype="float32")
         return {
             "q": q,
             "k": k,
@@ -175,7 +169,6 @@ class Challenge(ChallengeBase):
             "b": b,
             "scale": scale,
             "output": output,
-            "final_state": final_state,
             "batch_size": batch_size,
             "seq_len": seq_len,
             "num_q_heads": num_q_heads,

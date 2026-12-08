@@ -14,12 +14,12 @@
 
 <h2>Outputs</h2>
 <ul>
-  <li><code>q_out</code> bfloat16 <code>[num_tokens, num_qo_heads, head_size]</code>. Query tensor with rotary embedding applied in-place.</li>
-  <li><code>k_out</code> bfloat16 <code>[num_tokens, num_kv_heads, head_size]</code>. Key tensor with rotary embedding applied in-place.</li>
+  <li><code>q_out</code> bfloat16 <code>[num_tokens, num_qo_heads, head_size]</code>. Query tensor with rotary embedding applied.</li>
+  <li><code>k_out</code> bfloat16 <code>[num_tokens, num_kv_heads, head_size]</code>. Key tensor with rotary embedding applied.</li>
 </ul>
 
 <h2>Example</h2>
-<p>Use <code>num_tokens</code> = 32, <code>num_qo_heads</code> = 32, <code>num_kv_heads</code> = 4, <code>max_seq_len</code> = 4,096. With zero activations and zero state or expert weights, the outputs are zero.</p>
+<p>Use <code>num_tokens</code> = 32, <code>num_qo_heads</code> = 32, <code>num_kv_heads</code> = 4, <code>max_seq_len</code> = 4,096. With zero query and key inputs, the outputs are zero.</p>
 
 <h2>Constraints</h2>
 <ul>

@@ -28,7 +28,6 @@ class Challenge(ChallengeBase):
         dt_bias,
         state_batch_indices,
         output,
-        new_state,
         state_cache_size,
         nheads,
         batch_size,
@@ -56,8 +55,6 @@ class Challenge(ChallengeBase):
         assert state_batch_indices.dtype == torch.int32
         assert output.shape == (batch_size, nheads, head_dim)
         assert output.dtype == torch.bfloat16
-        assert new_state.shape == (state_cache_size, nheads, head_dim, dstate)
-        assert new_state.dtype == torch.bfloat16
 
         ratio = nheads // ngroups
         dt_f = F.softplus(dt.float() + dt_bias.float())
@@ -66,22 +63,21 @@ class Challenge(ChallengeBase):
         C_exp = C.float().repeat_interleave(ratio, dim=1)
         dt_x = dt_f * x.float()
         dB_x = dt_x.unsqueeze(-1) * B_exp.unsqueeze(-2)
-        new_state.copy_(state)
         output.zero_()
         for b in range(batch_size):
             slot = int(state_batch_indices[b])
             if slot < 0:
                 continue
-            s = new_state[slot].float()
+            s = state[slot].float()
             s = s * dA[b] + dB_x[b]
-            new_state[slot] = s.to(state.dtype)
+            state[slot] = s.to(state.dtype)
             y = (s * C_exp[b].unsqueeze(-2)).sum(-1)
             y = y + x[b].float() * D.float()
             output[b] = y
 
     def get_solve_signature(self):
         return {
-            "state": (ctypes.POINTER(ctypes.c_uint16), "in"),
+            "state": (ctypes.POINTER(ctypes.c_uint16), "inout"),
             "x": (ctypes.POINTER(ctypes.c_uint16), "in"),
             "dt": (ctypes.POINTER(ctypes.c_uint16), "in"),
             "A": (ctypes.POINTER(ctypes.c_float), "in"),
@@ -91,7 +87,6 @@ class Challenge(ChallengeBase):
             "dt_bias": (ctypes.POINTER(ctypes.c_uint16), "in"),
             "state_batch_indices": (ctypes.POINTER(ctypes.c_int32), "in"),
             "output": (ctypes.POINTER(ctypes.c_uint16), "out"),
-            "new_state": (ctypes.POINTER(ctypes.c_uint16), "out"),
             "state_cache_size": (ctypes.c_int32, "in"),
             "nheads": (ctypes.c_int32, "in"),
             "batch_size": (ctypes.c_int32, "in"),
@@ -118,7 +113,6 @@ class Challenge(ChallengeBase):
         D = self._input((nheads, head_dim), torch.bfloat16, example)
         dt_bias = self._input((nheads, head_dim), torch.bfloat16, example)
         output = OutTensor((batch_size, nheads, head_dim), dtype="bfloat16")
-        new_state = OutTensor((state_cache_size, nheads, head_dim, dstate), dtype="bfloat16")
         return {
             "state": state,
             "x": x,
@@ -130,7 +124,6 @@ class Challenge(ChallengeBase):
             "dt_bias": dt_bias,
             "state_batch_indices": state_batch_indices,
             "output": output,
-            "new_state": new_state,
             "state_cache_size": state_cache_size,
             "nheads": nheads,
             "batch_size": batch_size,

@@ -142,26 +142,25 @@ class Challenge(ChallengeBase):
         q_lengths = [b - a for a, b in zip(qo_offsets_host, qo_offsets_host[1:])]
         kv_lengths = [b - a for a, b in zip(kv_offsets_host, kv_offsets_host[1:])]
         max_seqlen_q = max(q_lengths)
-        max_seqlen_k = max(
-            (
-                (pages - 1) * page_size
-                + min(page_size, max(page_size // 2, q_len - (pages - 1) * page_size))
-                if pages
-                else 0
-            )
-            for q_len, pages in zip(q_lengths, kv_lengths)
-        )
 
         page_ids = torch.arange(num_kv_indices, device=device, dtype=torch.int32)
         page_start = 0 if example else torch.randint(num_pages, (), device=device)
         stride = 1 if example else num_pages - 1
         kv_indices = ((page_ids.to(torch.int64) * stride + page_start) % num_pages).int()
 
-        page_counts = kv_indptr.diff()
-        needed = qo_indptr.diff() - (page_counts - 1) * page_size
-        last = torch.where(page_counts > 0, needed.clamp(page_size // 2, page_size), 0)
+        pattern = [page_size // 2] if example else [1, page_size // 2, page_size - 1, page_size]
+        last_host = [
+            min(page_size, max(pattern[i % len(pattern)], q_len - (pages - 1) * page_size))
+            if pages > 0
+            else 0
+            for i, (q_len, pages) in enumerate(zip(q_lengths, kv_lengths))
+        ]
+        max_seqlen_k = max(
+            ((pages - 1) * page_size + last_len if pages > 0 else 0)
+            for pages, last_len in zip(kv_lengths, last_host)
+        )
         kv_last_page_len = torch.zeros((batch_size,), device=device, dtype=torch.int32)
-        kv_last_page_len[:sequences] = last
+        kv_last_page_len[:sequences] = torch.tensor(last_host, device=device, dtype=torch.int32)
         q_nope = self._input((total_q, num_qo_heads, head_dim_ckv), torch.bfloat16, example)
         q_pe = self._input((total_q, num_qo_heads, head_dim_kpe), torch.bfloat16, example)
         ckv_cache = self._input((num_pages, page_size, head_dim_ckv), torch.bfloat16, example)

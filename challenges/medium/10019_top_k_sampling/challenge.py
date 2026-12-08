@@ -68,11 +68,82 @@ class Challenge(ChallengeBase):
             "vocab_size": vocab_size,
         }
 
+    def _filtered_dist_and_cutoff(self, probs, top_k):
+        vocab_size = probs.shape[-1]
+        weights, token_ids = probs.sort(dim=-1, descending=True, stable=True)
+        nonzero = (weights > 0).sum(dim=-1, keepdim=True)
+        limit = torch.where((top_k > 0) & (top_k < vocab_size), top_k, vocab_size)[:, None]
+        kept = torch.minimum(nonzero, limit).clamp_min(1)
+        cutoff = weights.gather(1, kept - 1).squeeze(1)
+        return weights, token_ids, kept, cutoff
+
+    def verify_outputs(self, case, expected, actual):
+        exp = expected.get("samples")
+        act = actual.get("samples")
+        if isinstance(act, (list, tuple)) and len(act) == 1:
+            act = act[0]
+        if not (isinstance(exp, torch.Tensor) and isinstance(act, torch.Tensor)):
+            return False, ["samples: expected torch.Tensor output"]
+        if exp.shape != act.shape or exp.dtype != act.dtype:
+            return False, [
+                f"samples: shape/dtype mismatch expected=({tuple(exp.shape)}, {exp.dtype}) "
+                f"actual=({tuple(act.shape)}, {act.dtype})"
+            ]
+        probs = case["probs"]
+        top_k = case["top_k"]
+        batch_size, vocab_size = probs.shape
+        if ((act < 0) | (act >= vocab_size)).any():
+            return False, [f"samples: token id out of range [0, {vocab_size})"]
+        weights, token_ids, kept, cutoff = self._filtered_dist_and_cutoff(probs, top_k)
+        picked_probs = probs.gather(1, act[:, None]).squeeze(1)
+        invalid = (picked_probs <= 0) | (picked_probs + 1e-5 < cutoff)
+        if invalid.any():
+            bad = int(invalid.nonzero(as_tuple=False)[0].item())
+            return False, [
+                f"samples: row {bad} picked token {int(act[bad].item())} with prob "
+                f"{float(picked_probs[bad].item()):.6g} < top-k cutoff {float(cutoff[bad].item()):.6g}"
+            ]
+        if (
+            batch_size >= 64
+            and torch.equal(probs, probs[:1].expand_as(probs))
+            and torch.equal(top_k, top_k[:1].expand_as(top_k))
+        ):
+            k0 = int(kept[0].item())
+            target = torch.zeros(vocab_size, dtype=torch.float64)
+            w0 = weights[0, :k0].double().cpu()
+            target[token_ids[0, :k0].cpu()] = w0 / w0.sum()
+            emp = torch.bincount(act.cpu(), minlength=vocab_size).double() / batch_size
+            tvd = 0.5 * (emp - target).abs().sum().item()
+            if tvd > 0.05:
+                return False, [
+                    f"samples: empirical distribution TVD {tvd:.4f} > 0.05 (batch_size={batch_size})"
+                ]
+        return True, []
+
+    def _make_distribution_case(self, batch_size, vocab_size, k):
+        device = self.device
+        row = torch.full((vocab_size,), -20.0, device=device, dtype=torch.float32)
+        row[:32] = torch.linspace(3.0, 0.0, steps=32, device=device, dtype=torch.float32)
+        probs = row.softmax(-1).unsqueeze(0).expand(batch_size, vocab_size).contiguous()
+        top_k = torch.full((batch_size,), k, device=device, dtype=torch.int32)
+        uniform_samples = (
+            torch.arange(batch_size, device=device, dtype=torch.float32) + 0.5
+        ) / batch_size
+        return {
+            "probs": probs,
+            "top_k": top_k,
+            "uniform_samples": uniform_samples,
+            "samples": OutTensor((batch_size,), dtype="int64"),
+            "batch_size": batch_size,
+            "vocab_size": vocab_size,
+        }
+
     def generate_example_test(self):
         return self._make_case(1, 128256, example=True)
 
     def generate_functional_test(self):
         return [
+            self._make_distribution_case(512, 128256, 8),
             self._make_case(1, 128256),
             self._make_case(64, 128256),
             self._make_case(2, 129280),

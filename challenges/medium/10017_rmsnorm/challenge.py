@@ -77,4 +77,4 @@ class Challenge(ChallengeBase):
         ]
 
     def generate_performance_test(self):
-        return self._make_case(2048, 128)
+        return self._make_case(539, 7168)

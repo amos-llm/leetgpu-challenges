@@ -2,7 +2,7 @@ import cutlass
 import cutlass.cute as cute
 
 
-# state, x, dt, A, B, C, D, dt_bias, state_batch_indices, output, new_state are tensors on the GPU
+# state, x, dt, A, B, C, D, dt_bias, state_batch_indices, output are tensors on the GPU
 @cute.jit
 def solve(
     state: cute.Tensor,
@@ -15,7 +15,6 @@ def solve(
     dt_bias: cute.Tensor,
     state_batch_indices: cute.Tensor,
     output: cute.Tensor,
-    new_state: cute.Tensor,
     state_cache_size: cute.Int32,
     nheads: cute.Int32,
     batch_size: cute.Int32,

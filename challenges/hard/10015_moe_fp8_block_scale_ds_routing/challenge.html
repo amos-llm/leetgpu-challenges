@@ -1,7 +1,7 @@
 <p>FP8 Block Scaled MoE with DeepSeek Routing from FlashInfer Trace. This challenge covers 2 source configurations.</p>
 
 <h2>Implementation Requirements</h2>
-<p>Route tokens according to the definition's top-k rule and expert weights. Apply the supplied FP8 scales, compute the fused gate and up projections, apply SwiGLU, and accumulate the routed down projections. For expert parallel workloads, only local experts contribute. Rank by sigmoid(logits) plus bias. When grouped, rank groups by the sum of their two leading scores and select the top groups before selecting experts. Normalize the selected sigmoid scores before applying the routed scaling factor.</p>
+<p>Route tokens according to the definition's top-k rule and expert weights. Apply the supplied FP8 block scales (block size <code>128</code>: <code>1&times;128</code> for <code>hidden_states_scale</code>, <code>128&times;128</code> for <code>gemm1_weights_scale</code> and <code>gemm2_weights_scale</code>), compute the fused up and gate projections where the first <code>intermediate_size</code> rows are <code>up</code> and the second <code>intermediate_size</code> rows are <code>gate</code>, apply SwiGLU as <code>up * silu(gate)</code>, and accumulate the routed down projections. For expert parallel workloads, only local experts contribute. Rank by sigmoid(logits) plus bias. When grouped, rank groups by the sum of their two leading scores and select the top groups before selecting experts. Normalize the selected sigmoid scores before applying the routed scaling factor.</p>
 <p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
 
 <h2>Inputs</h2>
@@ -10,7 +10,7 @@
   <li><code>routing_bias</code> bfloat16 <code>[num_experts]</code>. Routing bias added to sigmoid scores.</li>
   <li><code>hidden_states</code> float8_e4m3fn <code>[seq_len, hidden_size]</code>. Input hidden states (FP8 block-scale quantized).</li>
   <li><code>hidden_states_scale</code> float32 <code>[num_hidden_blocks, seq_len]</code>. Block scales for hidden_states, shape [num_hidden_blocks, seq_len] (transposed).</li>
-  <li><code>gemm1_weights</code> float8_e4m3fn <code>[num_local_experts, gemm1_out_size, hidden_size]</code>. FC1 weights (gate+up), FP8 block-scale.</li>
+  <li><code>gemm1_weights</code> float8_e4m3fn <code>[num_local_experts, gemm1_out_size, hidden_size]</code>. FC1 weights (<code>up</code> in <code>[:intermediate_size]</code>, <code>gate</code> in <code>[intermediate_size:]</code>), FP8 block-scale.</li>
   <li><code>gemm1_weights_scale</code> float32 <code>[num_local_experts, num_gemm1_out_blocks, num_hidden_blocks]</code>. Block scales for gemm1_weights.</li>
   <li><code>gemm2_weights</code> float8_e4m3fn <code>[num_local_experts, hidden_size, intermediate_size]</code>. FC2 weights (down), FP8 block-scale.</li>
   <li><code>gemm2_weights_scale</code> float32 <code>[num_local_experts, num_hidden_blocks, num_intermediate_blocks]</code>. Block scales for gemm2_weights.</li>
@@ -35,6 +35,7 @@
   <li><code>intermediate_size</code> = 2,048.</li>
   <li><code>num_intermediate_blocks</code> = 16.</li>
   <li><code>top_k</code> = 8.</li>
+  <li>FP8 quantization block size = 128.</li>
   <li>Performance is measured with <code>seq_len</code> = 64, <code>num_experts</code> = 384, <code>num_local_experts</code> = 48, <code>num_groups</code> = 1, <code>groups_per_token</code> = 1, <code>local_expert_offset</code> = 0, <code>routed_scaling_factor</code> = 2.5.</li>
 </ul>
 
