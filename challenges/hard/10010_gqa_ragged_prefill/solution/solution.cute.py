@@ -110,15 +110,20 @@ def gqa_ragged_prefill_kernel(
         ),
     )
 
-    mcQO = cute.make_identity_tensor(mQ.shape)
-    mcKV = cute.make_identity_tensor(mK.shape)
-
     gQ = cute.local_tile(mQ, (M_BLOCK_SIZE, head_dim), (m_block, 0))
     gK = cute.local_tile(mK, (N_BLOCK_SIZE, head_dim), (None, 0))
     gV = cute.local_tile(mV, (N_BLOCK_SIZE, head_dim), (None, 0))
     gO = cute.local_tile(mO, (M_BLOCK_SIZE, head_dim), (m_block, 0))
-    cQO = cute.local_tile(mcQO, (M_BLOCK_SIZE, head_dim), (m_block, 0))
-    cKV = cute.local_tile(mcKV, (N_BLOCK_SIZE, head_dim), (None, 0))
+    cQO = cute.local_tile(
+        cute.make_identity_tensor(mQ.shape),
+        (M_BLOCK_SIZE, head_dim),
+        (m_block, 0),
+    )
+    cKV = cute.local_tile(
+        cute.make_identity_tensor(mK.shape),
+        (N_BLOCK_SIZE, head_dim),
+        (None, 0),
+    )
     cS = cute.make_identity_tensor((M_BLOCK_SIZE, N_BLOCK_SIZE))
 
     gmem_thr_copy_QKV = gmem_tiled_copy_QKV.get_slice(tidx)
@@ -130,7 +135,7 @@ def gqa_ragged_prefill_kernel(
     tQgQ = gmem_thr_copy_QKV.partition_S(gQ)
     tKgK = gmem_thr_copy_QKV.partition_S(gK)
     tVgV = gmem_thr_copy_QKV.partition_S(gV)
-    tQOcQO = gmem_thr_copy_QKV.partition_S(cQO)
+    tQcQ = gmem_thr_copy_QKV.partition_S(cQO)
     tKVcKV = gmem_thr_copy_QKV.partition_S(cKV)
     tQsQ = gmem_thr_copy_QKV.partition_D(sQ)
     tKsK = gmem_thr_copy_QKV.partition_D(sK)
@@ -344,7 +349,7 @@ def gqa_ragged_prefill_kernel(
     )
 
     for m in cutlass.range_constexpr(cute.size(tQsQ.shape[1])):
-        if tQOcQO[0, m, 0][0] < seqlen_q:
+        if tQcQ[0, m, 0][0] < seqlen_q:
             cute.copy(
                 gmem_tiled_copy_QKV,
                 tQgQ[None, m, None],
