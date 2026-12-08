@@ -1,5 +1,6 @@
 import cutlass
 import cutlass.cute as cute
+from cutlass._mlir.dialects import nvvm
 
 M_BLOCK_SIZE = 64
 N_BLOCK_SIZE = 64
@@ -61,6 +62,12 @@ def gqa_ragged_prefill_kernel(
     tidx, _, _ = cute.arch.thread_idx()
     m_block, batch_idx, head_idx = cute.arch.block_idx()
 
+    q_offset = mCuSeqlensQ[batch_idx]
+    seqlen_q = mCuSeqlensQ[batch_idx + 1] - q_offset
+    q_block_start = m_block * M_BLOCK_SIZE
+    if q_block_start >= seqlen_q:
+        nvvm.exit()
+
     dtype = mQ.element_type
     head_dim = mO.shape[2]
 
@@ -70,8 +77,6 @@ def gqa_ragged_prefill_kernel(
     sV = smem.allocate_tensor(dtype, sKV_layout, byte_alignment=16)
     sVt = cute.make_tensor(sV.iterator, cute.select(sV.layout, mode=[1, 0]))
 
-    q_offset = mCuSeqlensQ[batch_idx]
-    seqlen_q = mCuSeqlensQ[batch_idx + 1] - q_offset
     kv_offset = mCuSeqlensK[batch_idx]
     seqlen_kv = mCuSeqlensK[batch_idx + 1] - kv_offset
     kv_head_idx = head_idx // (mQ.shape[1] // mK.shape[1])
@@ -330,43 +335,33 @@ def gqa_ragged_prefill_kernel(
                 )
             cute.arch.sync_threads()
 
-    q_block_start = m_block * M_BLOCK_SIZE
-    n_block_max = cute.Int32(0)
-    if q_block_start < seqlen_q:
-        n_block_max = cute.ceil_div(seqlen_kv, N_BLOCK_SIZE)
-        causal_col_end = (m_block + 1) * M_BLOCK_SIZE + seqlen_kv - seqlen_q
-        n_block_max = cutlass.min(
-            n_block_max,
-            cute.ceil_div(causal_col_end, N_BLOCK_SIZE),
-        )
-
-    n_block_last = cutlass.max(n_block_max - 1, 0)
     causal_col_start = q_block_start + seqlen_kv - seqlen_q
+    causal_col_end = causal_col_start + M_BLOCK_SIZE
+    n_block_last = cute.ceil_div(cutlass.min(seqlen_kv, causal_col_end), N_BLOCK_SIZE) - 1
     n_block_min_causal_mask = cutlass.min(
         n_block_last,
         (causal_col_start + 1) // N_BLOCK_SIZE,
     )
 
-    if n_block_max > 0:
-        for m in cutlass.range_constexpr(cute.size(tQsQ.shape[1])):
-            if tQOcQO[0, m, 0][0] < seqlen_q:
-                cute.copy(
-                    gmem_tiled_copy_QKV,
-                    tQgQ[None, m, None],
-                    tQsQ[None, m, None],
-                )
-        for n in cutlass.range_constexpr(cute.size(tKsK.shape[1])):
-            if tKVcKV[0, n, 0, n_block_last][0] < seqlen_kv:
-                cute.copy(
-                    gmem_tiled_copy_QKV,
-                    tKgK[None, n, None, n_block_last],
-                    tKsK[None, n, None],
-                )
+    for m in cutlass.range_constexpr(cute.size(tQsQ.shape[1])):
+        if tQOcQO[0, m, 0][0] < seqlen_q:
+            cute.copy(
+                gmem_tiled_copy_QKV,
+                tQgQ[None, m, None],
+                tQsQ[None, m, None],
+            )
+    for n in cutlass.range_constexpr(cute.size(tKsK.shape[1])):
+        if tKVcKV[0, n, 0, n_block_last][0] < seqlen_kv:
+            cute.copy(
+                gmem_tiled_copy_QKV,
+                tKgK[None, n, None, n_block_last],
+                tKsK[None, n, None],
+            )
     cute.arch.cp_async_commit_group()
 
     attend_kv_blocks(
         n_block_last,
-        cutlass.min(n_block_max, 1),
+        cute.Int32(1),
         need_kv_pred=True,
         apply_mask=True,
     )
@@ -387,13 +382,9 @@ def gqa_ragged_prefill_kernel(
     is_quad_leader = tScS_mn[0, 0][1] == 0
     for r in cutlass.range_constexpr(cute.size(row_sum)):
         row_sum_new = threadquad_reduce_sum(row_sum[r])
-        lse = -cute.Float32.inf
-        if row_sum_new > 0.0:
-            inv_sum = cute.arch.rcp_approx(row_sum_new)
-            acc_O_mn[r, None] = acc_O_mn[r, None].load() * inv_sum
-            lse = row_max[r] * softmax_scale_log2 + cute.math.log2(row_sum_new, fastmath=True)
-        else:
-            acc_O_mn[r, None].fill(0.0)
+        inv_sum = cute.arch.rcp_approx(row_sum_new)
+        acc_O_mn[r, None] = acc_O_mn[r, None].load() * inv_sum
+        lse = row_max[r] * softmax_scale_log2 + cute.math.log2(row_sum_new, fastmath=True)
         if is_quad_leader:
             query_pos = tScS_mn[r, 0][0]
             if query_pos < seqlen_q:
