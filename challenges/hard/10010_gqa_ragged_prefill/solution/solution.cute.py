@@ -112,7 +112,6 @@ def gqa_ragged_prefill_kernel(
 
     mcQO = cute.make_identity_tensor(mQ.shape)
     mcKV = cute.make_identity_tensor(mK.shape)
-    mcS = cute.make_identity_tensor((seqlen_q, seqlen_kv))
 
     gQ = cute.local_tile(mQ, (M_BLOCK_SIZE, head_dim), (m_block, 0))
     gK = cute.local_tile(mK, (N_BLOCK_SIZE, head_dim), (None, 0))
@@ -120,7 +119,7 @@ def gqa_ragged_prefill_kernel(
     gO = cute.local_tile(mO, (M_BLOCK_SIZE, head_dim), (m_block, 0))
     cQO = cute.local_tile(mcQO, (M_BLOCK_SIZE, head_dim), (m_block, 0))
     cKV = cute.local_tile(mcKV, (N_BLOCK_SIZE, head_dim), (None, 0))
-    cS = cute.local_tile(mcS, (M_BLOCK_SIZE, N_BLOCK_SIZE), (m_block, 0))
+    cS = cute.make_identity_tensor((M_BLOCK_SIZE, N_BLOCK_SIZE))
 
     gmem_thr_copy_QKV = gmem_tiled_copy_QKV.get_slice(tidx)
     thr_mma = tiled_mma.get_slice(tidx)
@@ -273,8 +272,9 @@ def gqa_ragged_prefill_kernel(
             if cutlass.const_expr(apply_mask):
                 n_col_offset = n_block * N_BLOCK_SIZE
                 for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
+                    row_idx = m_block * M_BLOCK_SIZE + tScS_mn[r, 0][0]
                     col_limit = cutlass.min(
-                        tScS_mn[r, 0][0] + seqlen_kv - seqlen_q,
+                        row_idx + seqlen_kv - seqlen_q,
                         seqlen_kv - 1,
                     )
                     for c in cutlass.range_constexpr(cute.size(tScS_mn.shape[1])):
@@ -386,7 +386,7 @@ def gqa_ragged_prefill_kernel(
         acc_O_mn[r, None] = acc_O_mn[r, None].load() * inv_sum
         lse = row_max[r] * softmax_scale_log2 + cute.math.log2(row_sum_new, fastmath=True)
         if is_quad_leader:
-            query_pos = tScS_mn[r, 0][0]
+            query_pos = m_block * M_BLOCK_SIZE + tScS_mn[r, 0][0]
             if query_pos < seqlen_q:
                 mLse[q_offset + query_pos, head_idx] = lse
 
