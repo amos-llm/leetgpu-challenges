@@ -167,10 +167,10 @@ def gqa_ragged_prefill_kernel(
     )
     row_sum.fill(0.0)
 
-    def attend_kv_blocks(
-        start_block: cute.Int32,
+    def compute_n_blocks(
+        n_block_start: cute.Int32,
         num_blocks: cute.Int32,
-        need_kv_pred: bool,
+        pred_v_copy: bool,
         apply_mask: bool,
     ):
         nonlocal acc_O_mn, row_max, row_sum
@@ -194,10 +194,10 @@ def gqa_ragged_prefill_kernel(
         tOrP = cute.make_tensor(rP.iterator, rP_mma_view)
 
         for i in cutlass.range(num_blocks):
-            n_block = start_block - i
+            n_block = n_block_start - i
             acc_S.fill(0.0)
 
-            if cutlass.const_expr(need_kv_pred):
+            if cutlass.const_expr(pred_v_copy):
                 pred_V = cute.make_rmem_tensor(
                     cute.make_layout(
                         (
@@ -359,22 +359,22 @@ def gqa_ragged_prefill_kernel(
             )
     cute.arch.cp_async_commit_group()
 
-    attend_kv_blocks(
+    compute_n_blocks(
         n_block_last,
         cute.Int32(1),
-        need_kv_pred=True,
+        pred_v_copy=True,
         apply_mask=True,
     )
-    attend_kv_blocks(
+    compute_n_blocks(
         n_block_last - 1,
         n_block_last - n_block_min_causal_mask,
-        need_kv_pred=False,
+        pred_v_copy=False,
         apply_mask=True,
     )
-    attend_kv_blocks(
+    compute_n_blocks(
         n_block_min_causal_mask - 1,
         n_block_min_causal_mask,
-        need_kv_pred=False,
+        pred_v_copy=False,
         apply_mask=False,
     )
     cute.arch.cp_async_wait_group(0)
