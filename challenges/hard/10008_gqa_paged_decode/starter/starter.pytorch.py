@@ -1,13 +1,14 @@
 import torch
 
 
-# q, k_cache, v_cache, kv_indptr, kv_indices, output, lse are tensors on the GPU
+# q, k_cache, v_cache, kv_indptr, kv_indices, kv_last_page_len, output, lse are tensors on the GPU
 def solve(
     q: torch.Tensor,
     k_cache: torch.Tensor,
     v_cache: torch.Tensor,
     kv_indptr: torch.Tensor,
     kv_indices: torch.Tensor,
+    kv_last_page_len: torch.Tensor,
     sm_scale: float,
     output: torch.Tensor,
     lse: torch.Tensor,

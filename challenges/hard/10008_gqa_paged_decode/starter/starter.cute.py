@@ -2,7 +2,7 @@ import cutlass
 import cutlass.cute as cute
 
 
-# q, k_cache, v_cache, kv_indptr, kv_indices, output, lse are tensors on the GPU
+# q, k_cache, v_cache, kv_indptr, kv_indices, kv_last_page_len, output, lse are tensors on the GPU
 @cute.jit
 def solve(
     q: cute.Tensor,
@@ -10,6 +10,7 @@ def solve(
     v_cache: cute.Tensor,
     kv_indptr: cute.Tensor,
     kv_indices: cute.Tensor,
+    kv_last_page_len: cute.Tensor,
     sm_scale: cute.Float32,
     output: cute.Tensor,
     lse: cute.Tensor,

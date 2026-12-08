@@ -23,6 +23,7 @@ class Challenge(ChallengeBase):
         v_cache,
         kv_indptr,
         kv_indices,
+        kv_last_page_len,
         sm_scale,
         output,
         lse,
@@ -34,7 +35,7 @@ class Challenge(ChallengeBase):
         len_indptr,
         num_kv_indices,
     ):
-        page_size = 1
+        page_size = 64
         assert q.shape == (batch_size, num_qo_heads, head_dim)
         assert q.dtype == torch.bfloat16
         assert k_cache.shape == (num_pages, page_size, num_kv_heads, head_dim)
@@ -45,6 +46,8 @@ class Challenge(ChallengeBase):
         assert kv_indptr.dtype == torch.int32
         assert kv_indices.shape == (num_kv_indices,)
         assert kv_indices.dtype == torch.int32
+        assert kv_last_page_len.shape == (batch_size,)
+        assert kv_last_page_len.dtype == torch.int32
         assert output.shape == (batch_size, num_qo_heads, head_dim)
         assert output.dtype == torch.bfloat16
         assert lse.shape == (batch_size, num_qo_heads)
@@ -54,14 +57,18 @@ class Challenge(ChallengeBase):
         lse.fill_(-torch.inf)
         offsets = kv_indptr.tolist()
         queries = range(q.shape[0] + 1)
+        last_lengths = kv_last_page_len.tolist()
         for batch in range(len(offsets) - 1):
             start, end = queries[batch : batch + 2]
             kv_start, kv_end = offsets[batch : batch + 2]
             if start == end or kv_start == kv_end:
                 continue
             pages = kv_indices[kv_start:kv_end].long()
-            keys = k_cache[pages].flatten(0, 1).float()
-            other = v_cache[pages].flatten(0, 1).float()
+            key_count = (kv_end - kv_start - 1) * k_cache.shape[1] + last_lengths[batch]
+            if key_count == 0:
+                continue
+            keys = k_cache[pages].flatten(0, 1)[:key_count].float()
+            other = v_cache[pages].flatten(0, 1)[:key_count].float()
             group = q.shape[1] // keys.shape[1]
             keys = keys.transpose(0, 1).repeat_interleave(group, dim=0)
             other = other.transpose(0, 1).repeat_interleave(group, dim=0)
@@ -80,6 +87,7 @@ class Challenge(ChallengeBase):
             "v_cache": (ctypes.POINTER(ctypes.c_uint16), "in"),
             "kv_indptr": (ctypes.POINTER(ctypes.c_int32), "in"),
             "kv_indices": (ctypes.POINTER(ctypes.c_int32), "in"),
+            "kv_last_page_len": (ctypes.POINTER(ctypes.c_int32), "in"),
             "sm_scale": (ctypes.c_float, "in"),
             "output": (ctypes.POINTER(ctypes.c_uint16), "out"),
             "lse": (ctypes.POINTER(ctypes.c_float), "out"),
@@ -111,7 +119,7 @@ class Challenge(ChallengeBase):
         example=False
     ):
         device = self.device
-        page_size = 1
+        page_size = 64
         sequences = len_indptr - 1
         order = torch.arange(len_indptr, device=device, dtype=torch.int64)
         kv_offsets = order * num_kv_indices // sequences
@@ -121,6 +129,10 @@ class Challenge(ChallengeBase):
         page_start = 0 if example else torch.randint(num_pages, (), device=device)
         stride = 1 if example else num_pages - 1
         kv_indices = ((page_ids.to(torch.int64) * stride + page_start) % num_pages).int()
+
+        page_counts = kv_indptr.diff()
+        kv_last_page_len = torch.zeros((batch_size,), device=device, dtype=torch.int32)
+        kv_last_page_len[:sequences] = (page_counts > 0).int() * (page_size // 2)
         q = self._input((batch_size, num_qo_heads, head_dim), torch.bfloat16, example)
         k_cache = self._input(
             (num_pages, page_size, num_kv_heads, head_dim), torch.bfloat16, example
@@ -136,6 +148,7 @@ class Challenge(ChallengeBase):
             "v_cache": v_cache,
             "kv_indptr": kv_indptr,
             "kv_indices": kv_indices,
+            "kv_last_page_len": kv_last_page_len,
             "sm_scale": sm_scale,
             "output": output,
             "lse": lse,
@@ -149,22 +162,21 @@ class Challenge(ChallengeBase):
         }
 
     def generate_example_test(self):
-        return self._make_case(1, 5, 128, 3, 1, 2, 2, 0.08838834764831843, example=True)
+        return self._make_case(1, 6, 128, 6, 1, 2, 4, 0.08838834764831845, example=True)
 
     def generate_functional_test(self):
         return [
-            self._make_case(1, 16, 128, 53, 2, 2, 52, 0.08838834764831843),
-            self._make_case(64, 16, 128, 15997, 2, 65, 3356, 0.08838834764831843),
+            self._make_case(1, 16, 128, 116, 2, 2, 52, 0.08838834764831843),
+            self._make_case(4, 16, 128, 5266, 2, 5, 1284, 0.08838834764831843),
             self._make_case(1, 20, 128, 52, 4, 2, 51, 0.08838834764831843),
-            self._make_case(1, 24, 128, 9, 8, 2, 8, 0.08838834764831843),
-            self._make_case(128, 32, 128, 32770, 16, 129, 32768, 0.08838834764831845),
-            self._make_case(1, 32, 128, 8, 4, 2, 7, 0.0883883461356163),
-            self._make_case(1, 32, 128, 11, 8, 2, 10, 0.0883883461356163),
-            self._make_case(1, 32, 64, 9, 8, 2, 8, 0.08838834764831843),
-            self._make_case(1, 48, 128, 62, 8, 2, 61, 0.08838834764831843),
-            self._make_case(1, 5, 128, 3, 1, 2, 2, 0.08838834764831843),
-            self._make_case(128, 6, 128, 32770, 1, 129, 32768, 0.08838834764831845),
+            self._make_case(1, 24, 128, 6, 8, 2, 4, 0.08838834764831845),
+            self._make_case(1, 32, 128, 6, 16, 2, 4, 0.08838834764831845),
+            self._make_case(4096, 32, 128, 1, 4, 4097, 4096, 0.08838834764831843),
+            self._make_case(4, 32, 128, 349, 8, 5, 212, 0.08838834764831843),
+            self._make_case(1, 32, 64, 66, 8, 2, 2, 0.08838834764831843),
+            self._make_case(1, 32, 64, 120, 8, 2, 56, 0.08838834764831843),
+            self._make_case(1, 6, 128, 6, 1, 2, 4, 0.08838834764831845),
         ]
 
     def generate_performance_test(self):
-        return self._make_case(128, 32, 128, 32770, 16, 129, 32768, 0.08838834764831845)
+        return self._make_case(4096, 32, 128, 1, 4, 4097, 4096, 0.08838834764831843)
