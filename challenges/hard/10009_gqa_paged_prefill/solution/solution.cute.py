@@ -80,8 +80,8 @@ def gqa_paged_prefill_kernel(
     smem_tiled_copy_O: cute.TiledCopy,
 ):
     tidx, _, _ = cute.arch.thread_idx()
-    m_block, batch_idx, head_idx = cute.arch.block_idx()
-    kv_head_idx = head_idx // (mQ.shape[1] // mK_cache.shape[2])
+    m_block, batch_idx, qo_head_idx = cute.arch.block_idx()
+    kv_head_idx = qo_head_idx // (mQ.shape[1] // mK_cache.shape[2])
 
     qo_start = mQO_indptr[batch_idx]
     qo_end = mQO_indptr[batch_idx + 1]
@@ -106,7 +106,7 @@ def gqa_paged_prefill_kernel(
     sO = sQ
 
     mQ = cute.make_tensor(
-        (mQ.iterator + qo_start * mQ.stride[0] + head_idx * mQ.stride[1]).align(16),
+        (mQ.iterator + qo_start * mQ.stride[0] + qo_head_idx * mQ.stride[1]).align(16),
         cute.make_layout((seqlen_q, head_dim), stride=(mQ.stride[0], mQ.stride[2])),
     )
     mK_paged = cute.make_tensor(
@@ -124,7 +124,7 @@ def gqa_paged_prefill_kernel(
         ),
     )
     mO = cute.make_tensor(
-        (mO.iterator + qo_start * mO.stride[0] + head_idx * mO.stride[1]).align(16),
+        (mO.iterator + qo_start * mO.stride[0] + qo_head_idx * mO.stride[1]).align(16),
         cute.make_layout((seqlen_q, head_dim), stride=(mO.stride[0], mO.stride[2])),
     )
 
@@ -137,12 +137,8 @@ def gqa_paged_prefill_kernel(
         (M_BLOCK_SIZE, head_dim),
         (m_block, 0),
     )
-    cS = cute.make_identity_tensor((M_BLOCK_SIZE, N_BLOCK_SIZE))
-    cKV_page = cute.local_tile(
-        cute.make_identity_tensor((page_size, head_dim)),
-        (N_BLOCK_SIZE, head_dim),
-        (0, 0),
-    )
+    shape_S = (M_BLOCK_SIZE, N_BLOCK_SIZE)
+    cS = cute.make_identity_tensor(shape_S)
 
     gmem_thr_copy_QKV = gmem_tiled_copy_QKV.get_slice(tidx)
     thr_mma = tiled_mma.get_slice(tidx)
@@ -155,17 +151,18 @@ def gqa_paged_prefill_kernel(
     tKsK = gmem_thr_copy_QKV.partition_D(sK)
     tVsV = gmem_thr_copy_QKV.partition_D(sV)
     tQOcQO = gmem_thr_copy_QKV.partition_S(cQO)
-    tKVcKV = gmem_thr_copy_QKV.partition_S(cKV_page)
 
     tSsQ = thr_mma.partition_A(sQ)
     tSrQ = thr_mma.make_fragment_A(tSsQ)
     tSsK = thr_mma.partition_B(sK)
     tSrK = thr_mma.make_fragment_B(tSsK)
     acc_S = cute.make_rmem_tensor(
-        thr_mma.partition_shape_C((M_BLOCK_SIZE, N_BLOCK_SIZE)),
+        thr_mma.partition_shape_C(shape_S),
         cute.Float32,
     )
     acc_S_mn = make_acc_tensor_mn_view(acc_S)
+    tScS = thr_mma.partition_C(cS)
+    tScS_mn = make_acc_tensor_mn_view(tScS)
     rP = cute.make_fragment_like(acc_S, dtype)
     tOrP = cute.make_tensor(rP.iterator, convert_layout_acc_frgA(rP.layout))
     tOsVt = thr_mma.partition_B(sVt)
@@ -196,34 +193,25 @@ def gqa_paged_prefill_kernel(
                 tQgQ[None, m, None],
                 tQsQ[None, m, None],
             )
-    last_page_id = mKV_indices[kv_end - 1]
-    tKgK = gmem_thr_copy_QKV.partition_S(gK[None, None, last_page_id])
-    for n in cutlass.range_constexpr(cute.size(tKsK.shape[1])):
-        if tKVcKV[0, n, 0][0] < mKV_last_page_len[batch_idx]:
-            cute.copy(
-                gmem_tiled_copy_QKV,
-                tKgK[None, n, None],
-                tKsK[None, n, None],
-            )
+    seqlen_kv = (num_kv_pages - 1) * page_size + mKV_last_page_len[batch_idx]
+    prefix = seqlen_kv - seqlen_q
+    q_last = cutlass.min(q_block_start + M_BLOCK_SIZE, seqlen_q) - 1
+    num_blocks = (q_last + prefix) // page_size + 1
+
+    first_page_id = mKV_indices[kv_start]
+    tKgK = gmem_thr_copy_QKV.partition_S(gK[None, None, first_page_id])
+    cute.copy(gmem_tiled_copy_QKV, tKgK, tKsK)
     cute.arch.cp_async_commit_group()
 
-    for i in range(num_kv_pages):
-        page_id = mKV_indices[kv_end - 1 - i]
+    for n_block in range(num_blocks):
+        acc_S.fill(0.0)
+        page_id = mKV_indices[kv_start + n_block]
         tVgV = gmem_thr_copy_QKV.partition_S(gV[None, None, page_id])
-        if i == 0:
-            for n in cutlass.range_constexpr(cute.size(tVsV.shape[1])):
-                if tKVcKV[0, n, 0][0] < mKV_last_page_len[batch_idx]:
-                    cute.copy(
-                        gmem_tiled_copy_QKV,
-                        tVgV[None, n, None],
-                        tVsV[None, n, None],
-                    )
-        else:
-            cute.copy(
-                gmem_tiled_copy_QKV,
-                tVgV,
-                tVsV,
-            )
+        cute.copy(
+            gmem_tiled_copy_QKV,
+            tVgV,
+            tVsV,
+        )
         cute.arch.cp_async_commit_group()
         cute.arch.cp_async_wait_group(1)
         cute.arch.sync_threads()
@@ -242,25 +230,41 @@ def gqa_paged_prefill_kernel(
             next_k_tile = k_tile + 1
             if next_k_tile < cute.size(tSsQ_copy_view.shape[2]):
                 cute.copy(
+                    smem_tiled_copy_Q,
+                    tSsQ_copy_view[None, None, next_k_tile],
+                    tSrQ_copy_view[None, None, next_k_tile],
+                )
+                cute.copy(
                     smem_tiled_copy_K,
                     tSsK_copy_view[None, None, next_k_tile],
                     tSrK_copy_view[None, None, next_k_tile],
                 )
             cute.gemm(
                 tiled_mma,
+                acc_S,
                 tSrQ[None, None, k_tile],
                 tSrK[None, None, k_tile],
+                acc_S,
             )
 
         cute.arch.sync_threads()
-        if i > 0:
-            next_page_id = mKV_indices[kv_end - 1 - i]
+        if n_block + 1 < num_blocks:
+            next_page_id = mKV_indices[kv_start + n_block + 1]
             cute.copy(
                 gmem_thr_copy_QKV,
                 gmem_thr_copy_QKV.partition_S(gK[None, None, next_page_id]),
                 tKsK,
             )
         cute.arch.cp_async_commit_group()
+
+        key_base = n_block * page_size
+        if key_base + page_size - 1 > q_block_start + prefix:
+            key_shift = prefix - key_base
+            for r in cutlass.range_constexpr(cute.size(tScS_mn.shape[0])):
+                col_limit = key_shift + q_block_start + tScS_mn[r, 0][0]
+                for c in cutlass.range_constexpr(cute.size(tScS_mn.shape[1])):
+                    if tScS_mn[0, c][1] > col_limit:
+                        acc_S_mn[r, c] = -cutlass.Float32.inf
 
         for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
             s = acc_S_mn[r, None].load()
@@ -269,18 +273,17 @@ def gqa_paged_prefill_kernel(
             row_max_prev = row_max[r]
             row_max[r] = row_max_cur
 
-            row_max_safe = 0.0 if row_max_cur == -cute.Float32.inf else row_max_cur
             p = cute.math.exp2(
-                (s - row_max_safe) * softmax_scale_log2,
+                (s - row_max_cur) * softmax_scale_log2,
                 fastmath=True,
             )
             acc_S_mn[r, None] = p
 
             row_scale = cute.math.exp2(
-                (row_max_prev - row_max_safe) * softmax_scale_log2,
+                (row_max_prev - row_max_cur) * softmax_scale_log2,
                 fastmath=True,
             )
-            row_sum[r] = p.reduce(cute.ReductionOp.ADD, row_sum[r] * row_scale)
+            row_sum[r] = p.reduce(cute.ReductionOp.ADD, row_sum[r] * row_scale, 0)
             acc_O_mn[r, None] = acc_O_mn[r, None].load() * row_scale
 
         rP.store(acc_S.load().to(dtype))
@@ -311,6 +314,18 @@ def gqa_paged_prefill_kernel(
         cute.arch.sync_threads()
 
     cute.arch.cp_async_wait_group(0)
+
+    is_quad_leader = tScS_mn[0, 0][1] == 0
+    for r in cutlass.range_constexpr(cute.size(row_sum)):
+        row_sum_new = threadquad_reduce_sum(row_sum[r])
+        inv_sum = cute.arch.rcp_approx(row_sum_new)
+        acc_O_mn[r, None] = acc_O_mn[r, None].load() * inv_sum
+        if is_quad_leader:
+            query_pos = q_block_start + tScS_mn[r, 0][0]
+            if query_pos < seqlen_q:
+                mLse[qo_start + query_pos, qo_head_idx] = row_max[r] * softmax_scale_log2 + (
+                    cute.math.log2(row_sum_new, fastmath=True)
+                )
 
     rO = cute.make_fragment_like(acc_O, dtype)
     rO.store(acc_O.load().to(dtype))

@@ -9,20 +9,60 @@ LOG2_E = 1.4426950408889634
 
 
 @cute.jit
-def make_acc_tensor_mn_view(acc: cute.Tensor) -> cute.Tensor:
-    acc_layout_col_major = cute.make_layout(acc.layout.shape)
-    acc_layout_mn = cute.make_layout(
+def convert_layout_acc_frgA(acc_layout: cute.Layout) -> cute.Layout:
+    # ((2,2), MMA_M, MMA_N) -> ((2,2,2), MMA_M, MMA_N/2)
+    layout = cute.logical_divide(acc_layout, (None, None, 2))
+    return cute.make_layout(
         (
-            (acc_layout_col_major.shape[0][1], acc_layout_col_major.shape[1]),
-            (acc_layout_col_major.shape[0][0], acc_layout_col_major.shape[2]),
+            (layout.shape[0][0], layout.shape[0][1], layout.shape[2][0]),
+            layout.shape[1],
+            layout.shape[2][1],
         ),
         stride=(
-            (acc_layout_col_major.stride[0][1], acc_layout_col_major.stride[1]),
-            (acc_layout_col_major.stride[0][0], acc_layout_col_major.stride[2]),
+            (layout.stride[0][0], layout.stride[0][1], layout.stride[2][0]),
+            layout.stride[1],
+            layout.stride[2][1],
         ),
     )
-    acc_layout_mn = cute.composition(acc.layout, acc_layout_mn)
+
+
+@cute.jit
+def make_acc_tensor_mn_view(acc: cute.Tensor) -> cute.Tensor:
+    # ((2, 2), MMA_M, MMA_N) -> ((2, MMA_M), (2, MMA_N))
+    acc_layout = acc.layout
+    acc_layout_mn = cute.make_layout(
+        (
+            (acc_layout.shape[0][1], acc_layout.shape[1]),
+            (acc_layout.shape[0][0], acc_layout.shape[2]),
+        ),
+        stride=(
+            (acc_layout.stride[0][1], acc_layout.stride[1]),
+            (acc_layout.stride[0][0], acc_layout.stride[2]),
+        ),
+    )
     return cute.make_tensor(acc.iterator, acc_layout_mn)
+
+
+@cute.jit
+def make_kv_pred(
+    tKVcKV: cute.Tensor,
+    seqlen_kv: cute.Int32,
+    n_block: cute.Int32,
+) -> cute.Tensor:
+    pred = cute.make_rmem_tensor(
+        cute.make_layout(
+            (
+                cute.size(tKVcKV, mode=[0, 1]),
+                cute.size(tKVcKV, mode=[1]),
+                cute.size(tKVcKV, mode=[2]),
+            ),
+            stride=(0, 1, 0),
+        ),
+        cute.Boolean,
+    )
+    for n in cutlass.range_constexpr(cute.size(tKVcKV.shape[1])):
+        pred[0, n, 0] = tKVcKV[0, n, 0, n_block][0] < seqlen_kv
+    return pred
 
 
 @cute.jit
@@ -60,10 +100,13 @@ def gqa_ragged_prefill_kernel(
     smem_tiled_copy_O: cute.TiledCopy,
 ):
     tidx, _, _ = cute.arch.thread_idx()
-    m_block, batch_idx, head_idx = cute.arch.block_idx()
+    m_block, batch_idx, qo_head_idx = cute.arch.block_idx()
+    kv_head_idx = qo_head_idx // (mQ.shape[1] // mK.shape[1])
 
-    q_offset = mQO_indptr[batch_idx]
-    seqlen_q = mQO_indptr[batch_idx + 1] - q_offset
+    qo_start = mQO_indptr[batch_idx]
+    seqlen_q = mQO_indptr[batch_idx + 1] - qo_start
+    kv_start = mKV_indptr[batch_idx]
+    seqlen_kv = mKV_indptr[batch_idx + 1] - kv_start
     q_block_start = m_block * M_BLOCK_SIZE
     if q_block_start >= seqlen_q:
         nvvm.exit()
@@ -76,38 +119,23 @@ def gqa_ragged_prefill_kernel(
     sK = smem.allocate_tensor(dtype, sKV_layout, byte_alignment=16)
     sV = smem.allocate_tensor(dtype, sKV_layout, byte_alignment=16)
     sVt = cute.make_tensor(sV.iterator, cute.select(sV.layout, mode=[1, 0]))
-
-    kv_offset = mKV_indptr[batch_idx]
-    seqlen_kv = mKV_indptr[batch_idx + 1] - kv_offset
-    kv_head_idx = head_idx // (mQ.shape[1] // mK.shape[1])
+    sO = sQ
 
     mQ = cute.make_tensor(
-        (mQ.iterator + q_offset * mQ.stride[0] + head_idx * mQ.stride[1]).align(16),
-        cute.make_layout(
-            (seqlen_q, head_dim),
-            stride=(mQ.stride[0], mQ.stride[2]),
-        ),
+        (mQ.iterator + qo_start * mQ.stride[0] + qo_head_idx * mQ.stride[1]).align(16),
+        cute.make_layout((seqlen_q, head_dim), stride=(mQ.stride[0], mQ.stride[2])),
     )
     mK = cute.make_tensor(
-        (mK.iterator + kv_offset * mK.stride[0] + kv_head_idx * mK.stride[1]).align(16),
-        cute.make_layout(
-            (seqlen_kv, head_dim),
-            stride=(mK.stride[0], mK.stride[2]),
-        ),
+        (mK.iterator + kv_start * mK.stride[0] + kv_head_idx * mK.stride[1]).align(16),
+        cute.make_layout((seqlen_kv, head_dim), stride=(mK.stride[0], mK.stride[2])),
     )
     mV = cute.make_tensor(
-        (mV.iterator + kv_offset * mV.stride[0] + kv_head_idx * mV.stride[1]).align(16),
-        cute.make_layout(
-            (seqlen_kv, head_dim),
-            stride=(mV.stride[0], mV.stride[2]),
-        ),
+        (mV.iterator + kv_start * mV.stride[0] + kv_head_idx * mV.stride[1]).align(16),
+        cute.make_layout((seqlen_kv, head_dim), stride=(mV.stride[0], mV.stride[2])),
     )
     mO = cute.make_tensor(
-        (mO.iterator + q_offset * mO.stride[0] + head_idx * mO.stride[1]).align(16),
-        cute.make_layout(
-            (seqlen_q, head_dim),
-            stride=(mO.stride[0], mO.stride[2]),
-        ),
+        (mO.iterator + qo_start * mO.stride[0] + qo_head_idx * mO.stride[1]).align(16),
+        cute.make_layout((seqlen_q, head_dim), stride=(mO.stride[0], mO.stride[2])),
     )
 
     gQ = cute.local_tile(mQ, (M_BLOCK_SIZE, head_dim), (m_block, 0))
@@ -124,7 +152,8 @@ def gqa_ragged_prefill_kernel(
         (N_BLOCK_SIZE, head_dim),
         (None, 0),
     )
-    cS = cute.make_identity_tensor((M_BLOCK_SIZE, N_BLOCK_SIZE))
+    shape_S = (M_BLOCK_SIZE, N_BLOCK_SIZE)
+    cS = cute.make_identity_tensor(shape_S)
 
     gmem_thr_copy_QKV = gmem_tiled_copy_QKV.get_slice(tidx)
     thr_mma = tiled_mma.get_slice(tidx)
@@ -135,21 +164,27 @@ def gqa_ragged_prefill_kernel(
     tQgQ = gmem_thr_copy_QKV.partition_S(gQ)
     tKgK = gmem_thr_copy_QKV.partition_S(gK)
     tVgV = gmem_thr_copy_QKV.partition_S(gV)
-    tQcQ = gmem_thr_copy_QKV.partition_S(cQO)
-    tKVcKV = gmem_thr_copy_QKV.partition_S(cKV)
     tQsQ = gmem_thr_copy_QKV.partition_D(sQ)
     tKsK = gmem_thr_copy_QKV.partition_D(sK)
     tVsV = gmem_thr_copy_QKV.partition_D(sV)
+    tQOcQO = gmem_thr_copy_QKV.partition_S(cQO)
+    tKVcKV = gmem_thr_copy_QKV.partition_S(cKV)
 
     tSsQ = thr_mma.partition_A(sQ)
     tSrQ = thr_mma.make_fragment_A(tSsQ)
     tSsK = thr_mma.partition_B(sK)
     tSrK = thr_mma.make_fragment_B(tSsK)
+    acc_S = cute.make_rmem_tensor(
+        thr_mma.partition_shape_C(shape_S),
+        cute.Float32,
+    )
+    acc_S_mn = make_acc_tensor_mn_view(acc_S)
+    tScS = thr_mma.partition_C(cS)
+    tScS_mn = make_acc_tensor_mn_view(tScS)
+    rP = cute.make_fragment_like(acc_S, dtype)
+    tOrP = cute.make_tensor(rP.iterator, convert_layout_acc_frgA(rP.layout))
     tOsVt = thr_mma.partition_B(sVt)
     tOrVt = thr_mma.make_fragment_B(tOsVt)
-
-    tScS_mn = make_acc_tensor_mn_view(thr_mma.partition_C(cS))
-
     acc_O = thr_mma.make_fragment_C(thr_mma.partition_C(gO))
     acc_O.fill(0.0)
     acc_O_mn = make_acc_tensor_mn_view(acc_O)
@@ -162,226 +197,146 @@ def gqa_ragged_prefill_kernel(
     tOrVt_copy_view = smem_thr_copy_Vt.retile(tOrVt)
 
     row_max = cute.make_rmem_tensor(
-        (cute.size(acc_O_mn.shape[0]),),
+        (cute.size(acc_S_mn.shape[0]),),
         cute.Float32,
     )
     row_max.fill(-cute.Float32.inf)
-    row_sum = cute.make_rmem_tensor(
-        (cute.size(acc_O_mn.shape[0]),),
-        cute.Float32,
-    )
+    row_sum = cute.make_rmem_tensor_like(row_max)
     row_sum.fill(0.0)
 
-    def compute_n_blocks(
-        n_block_start: cute.Int32,
-        num_blocks: cute.Int32,
-        pred_v_copy: bool,
-        apply_mask: bool,
-    ):
-        nonlocal acc_O_mn, row_max, row_sum
-        shape_S = thr_mma.partition_shape_C((M_BLOCK_SIZE, N_BLOCK_SIZE))
-        acc_S = cute.make_rmem_tensor(shape_S, cute.Float32)
-        acc_S_mn = make_acc_tensor_mn_view(acc_S)
-        rP = cute.make_fragment_like(acc_S, dtype)
-        rP_layout_divided = cute.logical_divide(rP.layout, (None, None, 2))
-        rP_mma_view = cute.make_layout(
-            (
-                (rP_layout_divided.shape[0], rP_layout_divided.shape[2][0]),
-                rP_layout_divided.shape[1],
-                rP_layout_divided.shape[2][1],
-            ),
-            stride=(
-                (rP_layout_divided.stride[0], rP_layout_divided.stride[2][0]),
-                rP_layout_divided.stride[1],
-                rP_layout_divided.stride[2][1],
-            ),
-        )
-        tOrP = cute.make_tensor(rP.iterator, rP_mma_view)
-
-        for i in cutlass.range(num_blocks):
-            n_block = n_block_start - i
-            acc_S.fill(0.0)
-
-            if cutlass.const_expr(pred_v_copy):
-                pred_V = cute.make_rmem_tensor(
-                    cute.make_layout(
-                        (
-                            cute.size(tVsV, mode=[0, 1]),
-                            cute.size(tVsV, mode=[1]),
-                            cute.size(tVsV, mode=[2]),
-                        ),
-                        stride=(0, 1, 0),
-                    ),
-                    cute.Boolean,
-                )
-                for n in cutlass.range_constexpr(cute.size(tVsV.shape[1])):
-                    pred_V[0, n, 0] = tKVcKV[0, n, 0, n_block][0] < seqlen_kv
-                cute.copy(
-                    gmem_tiled_copy_QKV,
-                    tVgV[None, None, None, n_block],
-                    tVsV,
-                    pred=pred_V,
-                )
-            else:
-                cute.copy(
-                    gmem_tiled_copy_QKV,
-                    tVgV[None, None, None, n_block],
-                    tVsV,
-                )
-            cute.arch.cp_async_commit_group()
-            cute.arch.cp_async_wait_group(1)
-            cute.arch.sync_threads()
-
-            cute.copy(
-                smem_tiled_copy_Q,
-                tSsQ_copy_view[None, None, 0],
-                tSrQ_copy_view[None, None, 0],
-            )
-            cute.copy(
-                smem_tiled_copy_K,
-                tSsK_copy_view[None, None, 0],
-                tSrK_copy_view[None, None, 0],
-            )
-            for k_tile in cutlass.range_constexpr(
-                cute.size(tSrQ_copy_view.shape[2]),
-            ):
-                next_k_tile = k_tile + 1
-                if next_k_tile < cute.size(tSrQ_copy_view.shape[2]):
-                    cute.copy(
-                        smem_tiled_copy_Q,
-                        tSsQ_copy_view[None, None, next_k_tile],
-                        tSrQ_copy_view[None, None, next_k_tile],
-                    )
-                    cute.copy(
-                        smem_tiled_copy_K,
-                        tSsK_copy_view[None, None, next_k_tile],
-                        tSrK_copy_view[None, None, next_k_tile],
-                    )
-                cute.gemm(
-                    tiled_mma,
-                    acc_S,
-                    tSrQ[None, None, k_tile],
-                    tSrK[None, None, k_tile],
-                    acc_S,
-                )
-
-            cute.arch.sync_threads()
-            if n_block > 0:
-                cute.copy(
-                    gmem_tiled_copy_QKV,
-                    tKgK[None, None, None, n_block - 1],
-                    tKsK,
-                )
-            cute.arch.cp_async_commit_group()
-
-            if cutlass.const_expr(apply_mask):
-                n_col_offset = n_block * N_BLOCK_SIZE
-                for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
-                    row_idx = m_block * M_BLOCK_SIZE + tScS_mn[r, 0][0]
-                    col_limit = cutlass.min(
-                        row_idx + seqlen_kv - seqlen_q,
-                        seqlen_kv - 1,
-                    )
-                    for c in cutlass.range_constexpr(cute.size(tScS_mn.shape[1])):
-                        if tScS_mn[0, c][1] + n_col_offset > col_limit:
-                            acc_S_mn[r, c] = -cutlass.Float32.inf
-
-            for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
-                s = acc_S_mn[r, None].load()
-                row_max_cur = s.reduce(cute.ReductionOp.MAX, row_max[r], 0)
-                row_max_cur = threadquad_reduce_max(row_max_cur)
-                row_max_prev = row_max[r]
-                row_max[r] = row_max_cur
-
-                row_max_safe = row_max_cur
-                if cutlass.const_expr(apply_mask):
-                    row_max_safe = (
-                        cute.Float32(0.0) if row_max_cur == -cute.Float32.inf else row_max_cur
-                    )
-
-                row_max_scaled = row_max_safe * softmax_scale_log2
-                p = cute.math.exp2(
-                    s * softmax_scale_log2 - row_max_scaled,
-                    fastmath=True,
-                )
-                acc_S_mn[r, None] = p
-
-                row_scale = cute.math.exp2(
-                    (row_max_prev - row_max_safe) * softmax_scale_log2,
-                    fastmath=True,
-                )
-                row_sum[r] = p.reduce(cute.ReductionOp.ADD, row_sum[r] * row_scale, 0)
-                acc_O_mn[r, None] = acc_O_mn[r, None].load() * row_scale
-
-            rP.store(acc_S.load().to(dtype))
-
-            cute.arch.cp_async_wait_group(1)
-            cute.arch.sync_threads()
-
-            cute.copy(
-                smem_tiled_copy_Vt,
-                tOsVt_copy_view[None, None, 0],
-                tOrVt_copy_view[None, None, 0],
-            )
-            for k_tile in cutlass.range_constexpr(cute.size(tOrP.shape[2])):
-                next_k_tile = k_tile + 1
-                if next_k_tile < cute.size(tOrP.shape[2]):
-                    cute.copy(
-                        smem_tiled_copy_Vt,
-                        tOsVt_copy_view[None, None, next_k_tile],
-                        tOrVt_copy_view[None, None, next_k_tile],
-                    )
-                cute.gemm(
-                    tiled_mma,
-                    acc_O,
-                    tOrP[None, None, k_tile],
-                    tOrVt[None, None, k_tile],
-                    acc_O,
-                )
-            cute.arch.sync_threads()
-
-    causal_col_start = q_block_start + seqlen_kv - seqlen_q
-    causal_col_end = causal_col_start + M_BLOCK_SIZE
-    n_block_last = cute.ceil_div(cutlass.min(seqlen_kv, causal_col_end), N_BLOCK_SIZE) - 1
-    n_block_min_causal_mask = cutlass.min(
-        n_block_last,
-        (causal_col_start + 1) // N_BLOCK_SIZE,
-    )
-
     for m in cutlass.range_constexpr(cute.size(tQsQ.shape[1])):
-        if tQcQ[0, m, 0][0] < seqlen_q:
+        if tQOcQO[0, m, 0][0] < seqlen_q:
             cute.copy(
                 gmem_tiled_copy_QKV,
                 tQgQ[None, m, None],
                 tQsQ[None, m, None],
             )
-    for n in cutlass.range_constexpr(cute.size(tKsK.shape[1])):
-        if tKVcKV[0, n, 0, n_block_last][0] < seqlen_kv:
-            cute.copy(
-                gmem_tiled_copy_QKV,
-                tKgK[None, n, None, n_block_last],
-                tKsK[None, n, None],
-            )
+
+    prefix = seqlen_kv - seqlen_q
+    q_last = cutlass.min(q_block_start + M_BLOCK_SIZE, seqlen_q) - 1
+    num_blocks = (q_last + prefix) // N_BLOCK_SIZE + 1
+
+    last_block = num_blocks - 1
+    last_kv_pred = make_kv_pred(tKVcKV, seqlen_kv, last_block)
+    cute.copy(
+        gmem_tiled_copy_QKV,
+        tKgK[None, None, None, last_block],
+        tKsK,
+        pred=last_kv_pred,
+    )
     cute.arch.cp_async_commit_group()
 
-    compute_n_blocks(
-        n_block_last,
-        cute.Int32(1),
-        pred_v_copy=True,
-        apply_mask=True,
-    )
-    compute_n_blocks(
-        n_block_last - 1,
-        n_block_last - n_block_min_causal_mask,
-        pred_v_copy=False,
-        apply_mask=True,
-    )
-    compute_n_blocks(
-        n_block_min_causal_mask - 1,
-        n_block_min_causal_mask,
-        pred_v_copy=False,
-        apply_mask=False,
-    )
+    for n_block in range(last_block, -1, -1):
+        acc_S.fill(0.0)
+        if n_block == last_block:
+            cute.copy(
+                gmem_tiled_copy_QKV,
+                tVgV[None, None, None, n_block],
+                tVsV,
+                pred=last_kv_pred,
+            )
+        else:
+            cute.copy(gmem_tiled_copy_QKV, tVgV[None, None, None, n_block], tVsV)
+        cute.arch.cp_async_commit_group()
+        cute.arch.cp_async_wait_group(1)
+        cute.arch.sync_threads()
+
+        cute.copy(
+            smem_tiled_copy_Q,
+            tSsQ_copy_view[None, None, 0],
+            tSrQ_copy_view[None, None, 0],
+        )
+        cute.copy(
+            smem_tiled_copy_K,
+            tSsK_copy_view[None, None, 0],
+            tSrK_copy_view[None, None, 0],
+        )
+        for k_tile in cutlass.range_constexpr(cute.size(tSsQ_copy_view.shape[2])):
+            next_k_tile = k_tile + 1
+            if next_k_tile < cute.size(tSsQ_copy_view.shape[2]):
+                cute.copy(
+                    smem_tiled_copy_Q,
+                    tSsQ_copy_view[None, None, next_k_tile],
+                    tSrQ_copy_view[None, None, next_k_tile],
+                )
+                cute.copy(
+                    smem_tiled_copy_K,
+                    tSsK_copy_view[None, None, next_k_tile],
+                    tSrK_copy_view[None, None, next_k_tile],
+                )
+            cute.gemm(
+                tiled_mma,
+                acc_S,
+                tSrQ[None, None, k_tile],
+                tSrK[None, None, k_tile],
+                acc_S,
+            )
+
+        cute.arch.sync_threads()
+        if n_block > 0:
+            cute.copy(
+                gmem_tiled_copy_QKV,
+                tKgK[None, None, None, n_block - 1],
+                tKsK,
+            )
+        cute.arch.cp_async_commit_group()
+
+        key_base = n_block * N_BLOCK_SIZE
+        if key_base + N_BLOCK_SIZE - 1 > q_block_start + prefix:
+            key_shift = prefix - key_base
+            for r in cutlass.range_constexpr(cute.size(tScS_mn.shape[0])):
+                col_limit = key_shift + q_block_start + tScS_mn[r, 0][0]
+                for c in cutlass.range_constexpr(cute.size(tScS_mn.shape[1])):
+                    if tScS_mn[0, c][1] > col_limit:
+                        acc_S_mn[r, c] = -cute.Float32.inf
+
+        for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
+            s = acc_S_mn[r, None].load()
+            row_max_cur = s.reduce(cute.ReductionOp.MAX, row_max[r], 0)
+            row_max_cur = threadquad_reduce_max(row_max_cur)
+            row_max_prev = row_max[r]
+            row_max[r] = row_max_cur
+
+            p = cute.math.exp2(
+                (s - row_max_cur) * softmax_scale_log2,
+                fastmath=True,
+            )
+            acc_S_mn[r, None] = p
+
+            row_scale = cute.math.exp2(
+                (row_max_prev - row_max_cur) * softmax_scale_log2,
+                fastmath=True,
+            )
+            row_sum[r] = p.reduce(cute.ReductionOp.ADD, row_sum[r] * row_scale, 0)
+            acc_O_mn[r, None] = acc_O_mn[r, None].load() * row_scale
+
+        rP.store(acc_S.load().to(dtype))
+
+        cute.arch.cp_async_wait_group(1)
+        cute.arch.sync_threads()
+
+        cute.copy(
+            smem_tiled_copy_Vt,
+            tOsVt_copy_view[None, None, 0],
+            tOrVt_copy_view[None, None, 0],
+        )
+        for k_tile in cutlass.range_constexpr(cute.size(tOsVt_copy_view.shape[2])):
+            next_k_tile = k_tile + 1
+            if next_k_tile < cute.size(tOsVt_copy_view.shape[2]):
+                cute.copy(
+                    smem_tiled_copy_Vt,
+                    tOsVt_copy_view[None, None, next_k_tile],
+                    tOrVt_copy_view[None, None, next_k_tile],
+                )
+            cute.gemm(
+                tiled_mma,
+                acc_O,
+                tOrP[None, None, k_tile],
+                tOrVt[None, None, k_tile],
+                acc_O,
+            )
+        cute.arch.sync_threads()
+
     cute.arch.cp_async_wait_group(0)
 
     is_quad_leader = tScS_mn[0, 0][1] == 0
@@ -389,27 +344,30 @@ def gqa_ragged_prefill_kernel(
         row_sum_new = threadquad_reduce_sum(row_sum[r])
         inv_sum = cute.arch.rcp_approx(row_sum_new)
         acc_O_mn[r, None] = acc_O_mn[r, None].load() * inv_sum
-        lse = row_max[r] * softmax_scale_log2 + cute.math.log2(row_sum_new, fastmath=True)
         if is_quad_leader:
-            query_pos = m_block * M_BLOCK_SIZE + tScS_mn[r, 0][0]
+            query_pos = q_block_start + tScS_mn[r, 0][0]
             if query_pos < seqlen_q:
-                mLse[q_offset + query_pos, head_idx] = lse
+                mLse[qo_start + query_pos, qo_head_idx] = row_max[r] * softmax_scale_log2 + (
+                    cute.math.log2(row_sum_new, fastmath=True)
+                )
 
-    sO = sQ
     rO = cute.make_fragment_like(acc_O, dtype)
     rO.store(acc_O.load().to(dtype))
-    smem_thr_copy_O = smem_tiled_copy_O.get_slice(tidx)
-    taccOrO = smem_thr_copy_O.retile(rO)
-    taccOsO = smem_thr_copy_O.partition_D(sO)
-    cute.copy(smem_tiled_copy_O, taccOrO, taccOsO)
-    cute.arch.sync_threads()
 
+    smem_thr_copy_O = smem_tiled_copy_O.get_slice(tidx)
     gmem_thr_copy_O = gmem_tiled_copy_O.get_slice(tidx)
+
+    tOrO_copy_view = smem_thr_copy_O.retile(rO)
+    tOsO_copy_view = smem_thr_copy_O.partition_D(sO)
+
     tOsO = gmem_thr_copy_O.partition_S(sO)
     tOgO = gmem_thr_copy_O.partition_D(gO)
-    tOcO = gmem_thr_copy_O.partition_D(cQO)
-    for m in cutlass.range_constexpr(tOgO.shape[1]):
-        if tOcO[0, m, 0][0] < seqlen_q:
+
+    cute.copy(smem_tiled_copy_O, tOrO_copy_view, tOsO_copy_view)
+    cute.arch.sync_threads()
+
+    for m in cutlass.range_constexpr(cute.size(tOsO.shape[1])):
+        if tQOcQO[0, m, 0][0] < seqlen_q:
             cute.copy(
                 gmem_tiled_copy_O,
                 tOsO[None, m, None],
