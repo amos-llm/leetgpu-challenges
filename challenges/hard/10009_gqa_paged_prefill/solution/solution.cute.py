@@ -71,13 +71,13 @@ def gqa_paged_prefill_kernel(
     mLse: cute.Tensor,
     sQ_layout: cute.Layout,
     sKV_layout: cute.Layout,
-    gmem_tiled_copy_QKV: cute.TiledCopy,
-    gmem_tiled_copy_O: cute.TiledCopy,
+    tiled_g2s_QKV: cute.TiledCopy,
+    tiled_s2g_O: cute.TiledCopy,
     tiled_mma: cute.TiledMma,
-    smem_tiled_copy_Q: cute.TiledCopy,
-    smem_tiled_copy_K: cute.TiledCopy,
-    smem_tiled_copy_Vt: cute.TiledCopy,
-    smem_tiled_copy_O: cute.TiledCopy,
+    tiled_s2r_Q: cute.TiledCopy,
+    tiled_s2r_K: cute.TiledCopy,
+    tiled_s2r_Vt: cute.TiledCopy,
+    tiled_r2s_O: cute.TiledCopy,
 ):
     tidx, _, _ = cute.arch.thread_idx()
     m_block, batch_idx, qo_head_idx = cute.arch.block_idx()
@@ -140,17 +140,17 @@ def gqa_paged_prefill_kernel(
     shape_S = (M_BLOCK_SIZE, N_BLOCK_SIZE)
     cS = cute.make_identity_tensor(shape_S)
 
-    gmem_thr_copy_QKV = gmem_tiled_copy_QKV.get_slice(tidx)
+    thr_g2s_QKV = tiled_g2s_QKV.get_slice(tidx)
     thr_mma = tiled_mma.get_slice(tidx)
-    smem_thr_copy_Q = smem_tiled_copy_Q.get_slice(tidx)
-    smem_thr_copy_K = smem_tiled_copy_K.get_slice(tidx)
-    smem_thr_copy_Vt = smem_tiled_copy_Vt.get_slice(tidx)
+    thr_s2r_Q = tiled_s2r_Q.get_slice(tidx)
+    thr_s2r_K = tiled_s2r_K.get_slice(tidx)
+    thr_s2r_Vt = tiled_s2r_Vt.get_slice(tidx)
 
-    tQgQ = gmem_thr_copy_QKV.partition_S(gQ)
-    tQsQ = gmem_thr_copy_QKV.partition_D(sQ)
-    tKsK = gmem_thr_copy_QKV.partition_D(sK)
-    tVsV = gmem_thr_copy_QKV.partition_D(sV)
-    tQOcQO = gmem_thr_copy_QKV.partition_S(cQO)
+    tQgQ = thr_g2s_QKV.partition_S(gQ)
+    tQsQ = thr_g2s_QKV.partition_D(sQ)
+    tKsK = thr_g2s_QKV.partition_D(sK)
+    tVsV = thr_g2s_QKV.partition_D(sV)
+    tQOcQO = thr_g2s_QKV.partition_S(cQO)
 
     tSsQ = thr_mma.partition_A(sQ)
     tSrQ = thr_mma.make_fragment_A(tSsQ)
@@ -171,12 +171,12 @@ def gqa_paged_prefill_kernel(
     acc_O.fill(0.0)
     acc_O_mn = make_acc_tensor_mn_view(acc_O)
 
-    tSsQ_copy_view = smem_thr_copy_Q.partition_S(sQ)
-    tSrQ_copy_view = smem_thr_copy_Q.retile(tSrQ)
-    tSsK_copy_view = smem_thr_copy_K.partition_S(sK)
-    tSrK_copy_view = smem_thr_copy_K.retile(tSrK)
-    tOsVt_copy_view = smem_thr_copy_Vt.partition_S(sVt)
-    tOrVt_copy_view = smem_thr_copy_Vt.retile(tOrVt)
+    tSsQ_copy_view = thr_s2r_Q.partition_S(sQ)
+    tSrQ_copy_view = thr_s2r_Q.retile(tSrQ)
+    tSsK_copy_view = thr_s2r_K.partition_S(sK)
+    tSrK_copy_view = thr_s2r_K.retile(tSrK)
+    tOsVt_copy_view = thr_s2r_Vt.partition_S(sVt)
+    tOrVt_copy_view = thr_s2r_Vt.retile(tOrVt)
 
     row_max = cute.make_rmem_tensor(
         (cute.size(acc_S_mn.shape[0]),),
@@ -189,7 +189,7 @@ def gqa_paged_prefill_kernel(
     for m in cutlass.range_constexpr(cute.size(tQsQ.shape[1])):
         if tQOcQO[0, m, 0][0] < seqlen_q:
             cute.copy(
-                gmem_tiled_copy_QKV,
+                tiled_g2s_QKV,
                 tQgQ[None, m, None],
                 tQsQ[None, m, None],
             )
@@ -199,16 +199,16 @@ def gqa_paged_prefill_kernel(
     num_blocks = (q_last + prefix) // page_size + 1
 
     first_page_id = mKV_indices[kv_start]
-    tKgK = gmem_thr_copy_QKV.partition_S(gK[None, None, first_page_id])
-    cute.copy(gmem_tiled_copy_QKV, tKgK, tKsK)
+    tKgK = thr_g2s_QKV.partition_S(gK[None, None, first_page_id])
+    cute.copy(tiled_g2s_QKV, tKgK, tKsK)
     cute.arch.cp_async_commit_group()
 
     for n_block in range(num_blocks):
         acc_S.fill(0.0)
         page_id = mKV_indices[kv_start + n_block]
-        tVgV = gmem_thr_copy_QKV.partition_S(gV[None, None, page_id])
+        tVgV = thr_g2s_QKV.partition_S(gV[None, None, page_id])
         cute.copy(
-            gmem_tiled_copy_QKV,
+            tiled_g2s_QKV,
             tVgV,
             tVsV,
         )
@@ -217,12 +217,12 @@ def gqa_paged_prefill_kernel(
         cute.arch.sync_threads()
 
         cute.copy(
-            smem_tiled_copy_Q,
+            tiled_s2r_Q,
             tSsQ_copy_view[None, None, 0],
             tSrQ_copy_view[None, None, 0],
         )
         cute.copy(
-            smem_tiled_copy_K,
+            tiled_s2r_K,
             tSsK_copy_view[None, None, 0],
             tSrK_copy_view[None, None, 0],
         )
@@ -230,12 +230,12 @@ def gqa_paged_prefill_kernel(
             next_k_tile = k_tile + 1
             if next_k_tile < cute.size(tSsQ_copy_view.shape[2]):
                 cute.copy(
-                    smem_tiled_copy_Q,
+                    tiled_s2r_Q,
                     tSsQ_copy_view[None, None, next_k_tile],
                     tSrQ_copy_view[None, None, next_k_tile],
                 )
                 cute.copy(
-                    smem_tiled_copy_K,
+                    tiled_s2r_K,
                     tSsK_copy_view[None, None, next_k_tile],
                     tSrK_copy_view[None, None, next_k_tile],
                 )
@@ -251,8 +251,8 @@ def gqa_paged_prefill_kernel(
         if n_block + 1 < num_blocks:
             next_page_id = mKV_indices[kv_start + n_block + 1]
             cute.copy(
-                gmem_thr_copy_QKV,
-                gmem_thr_copy_QKV.partition_S(gK[None, None, next_page_id]),
+                thr_g2s_QKV,
+                thr_g2s_QKV.partition_S(gK[None, None, next_page_id]),
                 tKsK,
             )
         cute.arch.cp_async_commit_group()
@@ -292,7 +292,7 @@ def gqa_paged_prefill_kernel(
         cute.arch.sync_threads()
 
         cute.copy(
-            smem_tiled_copy_Vt,
+            tiled_s2r_Vt,
             tOsVt_copy_view[None, None, 0],
             tOrVt_copy_view[None, None, 0],
         )
@@ -300,7 +300,7 @@ def gqa_paged_prefill_kernel(
             next_k_tile = k_tile + 1
             if next_k_tile < cute.size(tOsVt_copy_view.shape[2]):
                 cute.copy(
-                    smem_tiled_copy_Vt,
+                    tiled_s2r_Vt,
                     tOsVt_copy_view[None, None, next_k_tile],
                     tOrVt_copy_view[None, None, next_k_tile],
                 )
@@ -330,22 +330,22 @@ def gqa_paged_prefill_kernel(
     rO = cute.make_fragment_like(acc_O, dtype)
     rO.store(acc_O.load().to(dtype))
 
-    smem_thr_copy_O = smem_tiled_copy_O.get_slice(tidx)
-    gmem_thr_copy_O = gmem_tiled_copy_O.get_slice(tidx)
+    thr_r2s_O = tiled_r2s_O.get_slice(tidx)
+    thr_s2g_O = tiled_s2g_O.get_slice(tidx)
 
-    tOrO_copy_view = smem_thr_copy_O.retile(rO)
-    tOsO_copy_view = smem_thr_copy_O.partition_D(sO)
+    tOrO_copy_view = thr_r2s_O.retile(rO)
+    tOsO_copy_view = thr_r2s_O.partition_D(sO)
 
-    tOsO = gmem_thr_copy_O.partition_S(sO)
-    tOgO = gmem_thr_copy_O.partition_D(gO)
+    tOsO = thr_s2g_O.partition_S(sO)
+    tOgO = thr_s2g_O.partition_D(gO)
 
-    cute.copy(smem_tiled_copy_O, tOrO_copy_view, tOsO_copy_view)
+    cute.copy(tiled_r2s_O, tOrO_copy_view, tOsO_copy_view)
     cute.arch.sync_threads()
 
     for m in cutlass.range_constexpr(tOsO.shape[1]):
         if tQOcQO[0, m, 0][0] < seqlen_q:
             cute.copy(
-                gmem_tiled_copy_O,
+                tiled_s2g_O,
                 tOsO[None, m, None],
                 tOgO[None, m, None],
             )
@@ -383,7 +383,7 @@ def solve(
     sQ_layout = cute.make_layout((M_BLOCK_SIZE, head_dim), stride=(head_dim, 1))
     sKV_layout = cute.make_layout((N_BLOCK_SIZE, head_dim), stride=(head_dim, 1))
 
-    gmem_tiled_copy_QKV = cute.make_tiled_copy_tv(
+    tiled_g2s_QKV = cute.make_tiled_copy_tv(
         cute.make_copy_atom(
             cute.nvgpu.cpasync.CopyG2SOp(),
             dtype,
@@ -392,7 +392,7 @@ def solve(
         cute.make_layout((32, 4), stride=(4, 1)),
         cute.make_layout((1, 8)),
     )
-    gmem_tiled_copy_O = cute.make_tiled_copy_tv(
+    tiled_s2g_O = cute.make_tiled_copy_tv(
         cute.make_copy_atom(
             cute.nvgpu.CopyUniversalOp(),
             dtype,
@@ -412,19 +412,19 @@ def solve(
         (THREADS // 32, 1, 1),
         permutation_mnk=(THREADS // 32 * 16, 16, 16),
     )
-    smem_tiled_copy_Q = cute.make_tiled_copy_A(
+    tiled_s2r_Q = cute.make_tiled_copy_A(
         cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(False, 4), dtype),
         tiled_mma,
     )
-    smem_tiled_copy_K = cute.make_tiled_copy_B(
+    tiled_s2r_K = cute.make_tiled_copy_B(
         cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(False, 4), dtype),
         tiled_mma,
     )
-    smem_tiled_copy_Vt = cute.make_tiled_copy_B(
+    tiled_s2r_Vt = cute.make_tiled_copy_B(
         cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(True, 4), dtype),
         tiled_mma,
     )
-    smem_tiled_copy_O = cute.make_tiled_copy_C(
+    tiled_r2s_O = cute.make_tiled_copy_C(
         cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), dtype),
         tiled_mma,
     )
@@ -442,13 +442,13 @@ def solve(
         lse,
         sQ_layout,
         sKV_layout,
-        gmem_tiled_copy_QKV,
-        gmem_tiled_copy_O,
+        tiled_g2s_QKV,
+        tiled_s2g_O,
         tiled_mma,
-        smem_tiled_copy_Q,
-        smem_tiled_copy_K,
-        smem_tiled_copy_Vt,
-        smem_tiled_copy_O,
+        tiled_s2r_Q,
+        tiled_s2r_K,
+        tiled_s2r_Vt,
+        tiled_r2s_O,
     ).launch(
         grid=[
             cute.ceil_div(max_seqlen_q, M_BLOCK_SIZE),
