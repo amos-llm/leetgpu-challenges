@@ -170,7 +170,6 @@ def gqa_paged_decode_kernel(
     acc_S_mn = make_acc_tensor_mn_view(acc_S)
     tScS_mn = make_acc_tensor_mn_view(thr_mma.partition_C(cS))
 
-    rP = cute.make_fragment_like(acc_S, dtype)
     tPsP = thr_mma.partition_A(sP)
     tPrP = thr_mma.make_fragment_A(tPsP)
     tOsVt = thr_mma.partition_B(sVt_warp)
@@ -309,6 +308,7 @@ def gqa_paged_decode_kernel(
             row_sum[r] = p.reduce(cute.ReductionOp.ADD, row_sum[r] * row_scale, 0)
             acc_O_mn[r, None] = acc_O_mn[r, None].load() * row_scale
 
+        rP = cute.make_fragment_like(acc_S, dtype)
         rP.store(acc_S.load().to(dtype))
         cute.copy(
             tiled_r2s_PO,
