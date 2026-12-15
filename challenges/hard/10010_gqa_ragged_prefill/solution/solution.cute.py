@@ -92,12 +92,12 @@ def gqa_ragged_prefill_kernel(
     sQ_layout: cute.Layout,
     sKV_layout: cute.Layout,
     tiled_g2s_QKV: cute.TiledCopy,
-    tiled_s2g_O: cute.TiledCopy,
     tiled_mma: cute.TiledMma,
     tiled_s2r_Q: cute.TiledCopy,
     tiled_s2r_K: cute.TiledCopy,
     tiled_s2r_Vt: cute.TiledCopy,
     tiled_r2s_O: cute.TiledCopy,
+    tiled_s2g_O: cute.TiledCopy,
 ):
     tidx, _, _ = cute.arch.thread_idx()
     m_block, batch_idx, qo_head_idx = cute.arch.block_idx()

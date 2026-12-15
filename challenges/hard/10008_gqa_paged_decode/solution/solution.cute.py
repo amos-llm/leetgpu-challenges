@@ -55,12 +55,12 @@ def gqa_paged_decode_kernel(
     sKV_layout: cute.Layout,
     sP_layout: cute.Layout,
     tiled_g2s_QKV: cute.TiledCopy,
-    tiled_s2g_O: cute.TiledCopy,
     tiled_mma: cute.TiledMma,
     tiled_s2r_QP: cute.TiledCopy,
     tiled_s2r_K: cute.TiledCopy,
     tiled_s2r_Vt: cute.TiledCopy,
     tiled_r2s_PO: cute.TiledCopy,
+    tiled_s2g_O: cute.TiledCopy,
 ):
     tidx, _, _ = cute.arch.thread_idx()
     warp_idx = cute.arch.warp_idx()
