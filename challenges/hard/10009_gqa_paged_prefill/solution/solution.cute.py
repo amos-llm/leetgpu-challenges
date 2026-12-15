@@ -80,8 +80,8 @@ def gqa_paged_prefill_kernel(
     tiled_s2g_O: cute.TiledCopy,
 ):
     tidx, _, _ = cute.arch.thread_idx()
-    m_block, batch_idx, qo_head_idx = cute.arch.block_idx()
-    kv_head_idx = qo_head_idx // (mQ.shape[1] // mK_cache.shape[2])
+    m_block, batch_idx, q_head_idx = cute.arch.block_idx()
+    kv_head_idx = q_head_idx // (mQ.shape[1] // mK_cache.shape[2])
 
     qo_start = mQO_indptr[batch_idx]
     qo_end = mQO_indptr[batch_idx + 1]
@@ -106,7 +106,7 @@ def gqa_paged_prefill_kernel(
     sO = sQ
 
     mQ = cute.make_tensor(
-        (mQ.iterator + qo_start * mQ.stride[0] + qo_head_idx * mQ.stride[1]).align(16),
+        (mQ.iterator + qo_start * mQ.stride[0] + q_head_idx * mQ.stride[1]).align(16),
         cute.make_layout((seqlen_q, head_dim), stride=(mQ.stride[0], mQ.stride[2])),
     )
     mK_paged = cute.make_tensor(
@@ -124,7 +124,7 @@ def gqa_paged_prefill_kernel(
         ),
     )
     mO = cute.make_tensor(
-        (mO.iterator + qo_start * mO.stride[0] + qo_head_idx * mO.stride[1]).align(16),
+        (mO.iterator + qo_start * mO.stride[0] + q_head_idx * mO.stride[1]).align(16),
         cute.make_layout((seqlen_q, head_dim), stride=(mO.stride[0], mO.stride[2])),
     )
 
@@ -323,7 +323,7 @@ def gqa_paged_prefill_kernel(
         if is_quad_leader:
             query_pos = q_block_start + tScS_mn[r, 0][0]
             if query_pos < seqlen_q:
-                mLse[qo_start + query_pos, qo_head_idx] = row_max[r] * softmax_scale_log2 + (
+                mLse[qo_start + query_pos, q_head_idx] = row_max[r] * softmax_scale_log2 + (
                     cute.math.log2(row_sum_new, fastmath=True)
                 )
 
