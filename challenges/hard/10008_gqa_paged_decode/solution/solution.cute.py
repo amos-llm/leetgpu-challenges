@@ -437,15 +437,6 @@ def solve(
         cute.make_layout((16, 8), stride=(8, 1)),
         cute.make_layout((1, 8)),
     )
-    tiled_s2g_O = cute.make_tiled_copy_tv(
-        cute.make_copy_atom(
-            cute.nvgpu.CopyUniversalOp(),
-            dtype,
-            num_bits_per_copy=128,
-        ),
-        cute.make_layout((16, 8), stride=(8, 1)),
-        cute.make_layout((1, 8)),
-    )
     tiled_mma = cute.make_tiled_mma(
         cute.make_mma_atom(
             cute.nvgpu.warp.MmaF16BF16Op(
@@ -472,6 +463,15 @@ def solve(
     tiled_r2s_PO = cute.make_tiled_copy_C(
         cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), dtype),
         tiled_mma,
+    )
+    tiled_s2g_O = cute.make_tiled_copy_tv(
+        cute.make_copy_atom(
+            cute.nvgpu.CopyUniversalOp(),
+            dtype,
+            num_bits_per_copy=128,
+        ),
+        cute.make_layout((16, 8), stride=(8, 1)),
+        cute.make_layout((1, 8)),
     )
 
     gqa_paged_decode_kernel(
