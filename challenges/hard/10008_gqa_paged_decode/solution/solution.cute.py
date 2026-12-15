@@ -488,12 +488,12 @@ def solve(
         sKV_layout,
         sP_layout,
         tiled_g2s_QKV,
-        tiled_s2g_O,
         tiled_mma,
         tiled_s2r_QP,
         tiled_s2r_K,
         tiled_s2r_Vt,
         tiled_r2s_PO,
+        tiled_s2g_O,
     ).launch(
         grid=[
             cute.ceil_div(group_size, M_BLOCK_SIZE),

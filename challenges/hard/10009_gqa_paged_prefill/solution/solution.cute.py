@@ -443,12 +443,12 @@ def solve(
         sQ_layout,
         sKV_layout,
         tiled_g2s_QKV,
-        tiled_s2g_O,
         tiled_mma,
         tiled_s2r_Q,
         tiled_s2r_K,
         tiled_s2r_Vt,
         tiled_r2s_O,
+        tiled_s2g_O,
     ).launch(
         grid=[
             cute.ceil_div(max_seqlen_q, M_BLOCK_SIZE),
