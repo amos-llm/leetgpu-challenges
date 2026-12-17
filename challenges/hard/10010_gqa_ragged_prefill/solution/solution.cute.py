@@ -229,10 +229,12 @@ def gqa_ragged_prefill_kernel(
             )
 
     prefix = seqlen_kv - seqlen_q
-    q_last = cutlass.min(q_block_start + M_BLOCK_SIZE, seqlen_q) - 1
-    num_blocks = (q_last + prefix) // N_BLOCK_SIZE + 1
+    num_n_blocks = cute.ceil_div(
+        cutlass.min(q_block_start + M_BLOCK_SIZE, seqlen_q) + prefix,
+        N_BLOCK_SIZE,
+    )
 
-    last_block = num_blocks - 1
+    last_block = num_n_blocks - 1
     last_kv_pred = make_kv_pred(tKVcKV, seqlen_kv, last_block)
     cute.copy(
         tiled_g2s_QKV,

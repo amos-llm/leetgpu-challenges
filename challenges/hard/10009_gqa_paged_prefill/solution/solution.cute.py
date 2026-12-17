@@ -205,15 +205,17 @@ def gqa_paged_prefill_kernel(
             )
     seqlen_kv = (num_kv_pages - 1) * page_size + mKV_last_page_len[batch_idx]
     prefix = seqlen_kv - seqlen_q
-    q_last = cutlass.min(q_block_start + M_BLOCK_SIZE, seqlen_q) - 1
-    num_blocks = (q_last + prefix) // page_size + 1
+    num_n_blocks = cute.ceil_div(
+        cutlass.min(q_block_start + M_BLOCK_SIZE, seqlen_q) + prefix,
+        page_size,
+    )
 
     first_page_id = mKV_indices[kv_start]
     tKgK = thr_g2s_QKV.partition_S(gK[None, None, first_page_id])
     cute.copy(tiled_g2s_QKV, tKgK, tKsK)
     cute.arch.cp_async_commit_group()
 
-    for n_block in range(num_blocks):
+    for n_block in range(num_n_blocks):
         acc_S.fill(0.0)
         page_id = mKV_indices[kv_start + n_block]
         tVgV = thr_g2s_QKV.partition_S(gV[None, None, page_id])
@@ -258,7 +260,7 @@ def gqa_paged_prefill_kernel(
             )
 
         cute.arch.sync_threads()
-        if n_block + 1 < num_blocks:
+        if n_block + 1 < num_n_blocks:
             next_page_id = mKV_indices[kv_start + n_block + 1]
             cute.copy(
                 thr_g2s_QKV,
