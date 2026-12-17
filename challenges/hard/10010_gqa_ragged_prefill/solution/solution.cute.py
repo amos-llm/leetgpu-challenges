@@ -234,19 +234,19 @@ def gqa_ragged_prefill_kernel(
         N_BLOCK_SIZE,
     )
 
-    last_block = num_n_blocks - 1
-    last_kv_pred = make_kv_pred(tKVcKV, seqlen_kv, last_block)
+    last_n_block = num_n_blocks - 1
+    last_kv_pred = make_kv_pred(tKVcKV, seqlen_kv, last_n_block)
     cute.copy(
         tiled_g2s_QKV,
-        tKgK[None, None, None, last_block],
+        tKgK[None, None, None, last_n_block],
         tKsK,
         pred=last_kv_pred,
     )
     cute.arch.cp_async_commit_group()
 
-    for n_block in range(last_block, -1, -1):
+    for n_block in range(last_n_block, -1, -1):
         acc_S.fill(0.0)
-        if n_block == last_block:
+        if n_block == last_n_block:
             cute.copy(
                 tiled_g2s_QKV,
                 tVgV[None, None, None, n_block],
