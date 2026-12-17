@@ -91,33 +91,33 @@ def gqa_paged_decode_kernel(
         cute.make_layout((NUM_WARPS, M_BLOCK_SIZE)),
     )
 
+    mQ = cute.domain_offset((batch_idx, kv_head_idx * group_size, 0), mQ)
     mQ = cute.make_tensor(
-        (mQ.iterator + batch_idx * mQ.stride[0] + kv_head_idx * group_size * mQ.stride[1]).align(
-            16
-        ),
+        mQ.iterator.align(16),
         cute.make_layout(
             (group_size, head_dim),
             stride=(mQ.stride[1], mQ.stride[2]),
         ),
     )
+    mK_paged = cute.domain_offset((0, 0, kv_head_idx, 0), mK_cache)
     mK_paged = cute.make_tensor(
-        (mK_cache.iterator + kv_head_idx * mK_cache.stride[2]).align(16),
+        mK_paged.iterator.align(16),
         cute.make_layout(
             (page_size, head_dim, num_total_pages),
-            stride=(mK_cache.stride[1], mK_cache.stride[3], mK_cache.stride[0]),
+            stride=(mK_paged.stride[1], mK_paged.stride[3], mK_paged.stride[0]),
         ),
     )
+    mV_paged = cute.domain_offset((0, 0, kv_head_idx, 0), mV_cache)
     mV_paged = cute.make_tensor(
-        (mV_cache.iterator + kv_head_idx * mV_cache.stride[2]).align(16),
+        mV_paged.iterator.align(16),
         cute.make_layout(
             (page_size, head_dim, num_total_pages),
-            stride=(mV_cache.stride[1], mV_cache.stride[3], mV_cache.stride[0]),
+            stride=(mV_paged.stride[1], mV_paged.stride[3], mV_paged.stride[0]),
         ),
     )
+    mO = cute.domain_offset((batch_idx, kv_head_idx * group_size, 0), mO)
     mO = cute.make_tensor(
-        (mO.iterator + batch_idx * mO.stride[0] + kv_head_idx * group_size * mO.stride[1]).align(
-            16
-        ),
+        mO.iterator.align(16),
         cute.make_layout(
             (group_size, head_dim),
             stride=(mO.stride[1], mO.stride[2]),

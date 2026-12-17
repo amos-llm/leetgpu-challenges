@@ -121,21 +121,37 @@ def gqa_ragged_prefill_kernel(
     sVt = cute.make_tensor(sV.iterator, cute.select(sV.layout, mode=[1, 0]))
     sO = sQ
 
+    mQ = cute.domain_offset((qo_start, q_head_idx, 0), mQ)
     mQ = cute.make_tensor(
-        (mQ.iterator + qo_start * mQ.stride[0] + q_head_idx * mQ.stride[1]).align(16),
-        cute.make_layout((seqlen_q, head_dim), stride=(mQ.stride[0], mQ.stride[2])),
+        mQ.iterator.align(16),
+        cute.make_layout(
+            (seqlen_q, head_dim),
+            stride=(mQ.stride[0], mQ.stride[2]),
+        ),
     )
+    mK = cute.domain_offset((kv_start, kv_head_idx, 0), mK)
     mK = cute.make_tensor(
-        (mK.iterator + kv_start * mK.stride[0] + kv_head_idx * mK.stride[1]).align(16),
-        cute.make_layout((seqlen_kv, head_dim), stride=(mK.stride[0], mK.stride[2])),
+        mK.iterator.align(16),
+        cute.make_layout(
+            (seqlen_kv, head_dim),
+            stride=(mK.stride[0], mK.stride[2]),
+        ),
     )
+    mV = cute.domain_offset((kv_start, kv_head_idx, 0), mV)
     mV = cute.make_tensor(
-        (mV.iterator + kv_start * mV.stride[0] + kv_head_idx * mV.stride[1]).align(16),
-        cute.make_layout((seqlen_kv, head_dim), stride=(mV.stride[0], mV.stride[2])),
+        mV.iterator.align(16),
+        cute.make_layout(
+            (seqlen_kv, head_dim),
+            stride=(mV.stride[0], mV.stride[2]),
+        ),
     )
+    mO = cute.domain_offset((qo_start, q_head_idx, 0), mO)
     mO = cute.make_tensor(
-        (mO.iterator + qo_start * mO.stride[0] + q_head_idx * mO.stride[1]).align(16),
-        cute.make_layout((seqlen_q, head_dim), stride=(mO.stride[0], mO.stride[2])),
+        mO.iterator.align(16),
+        cute.make_layout(
+            (seqlen_q, head_dim),
+            stride=(mO.stride[0], mO.stride[2]),
+        ),
     )
 
     gQ = cute.local_tile(mQ, (M_BLOCK_SIZE, head_dim), (m_block, 0))
