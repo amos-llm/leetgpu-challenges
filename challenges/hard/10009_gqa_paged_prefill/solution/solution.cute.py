@@ -269,13 +269,13 @@ def gqa_paged_prefill_kernel(
             )
         cute.arch.cp_async_commit_group()
 
-        key_base = n_block * page_size
-        if key_base + page_size - 1 > q_block_start + prefix:
-            key_shift = prefix - key_base
+        if q_block_start + prefix < (n_block + 1) * page_size - 1:
             for r in cutlass.range_constexpr(cute.size(tScS_mn.shape[0])):
-                col_limit = key_shift + q_block_start + tScS_mn[r, 0][0]
                 for c in cutlass.range_constexpr(cute.size(tScS_mn.shape[1])):
-                    if tScS_mn[0, c][1] > col_limit:
+                    if (
+                        n_block * page_size + tScS_mn[r, c][1]
+                        > q_block_start + prefix + tScS_mn[r, c][0]
+                    ):
                         acc_S_mn[r, c] = -cutlass.Float32.inf
 
         for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
