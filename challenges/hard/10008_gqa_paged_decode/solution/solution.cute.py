@@ -147,6 +147,7 @@ def gqa_paged_decode_kernel(
     thr_s2r_K = tiled_s2r_K.get_slice(lane_idx)
     thr_s2r_Vt = tiled_s2r_Vt.get_slice(lane_idx)
     thr_r2s_PO = tiled_r2s_PO.get_slice(lane_idx)
+    thr_s2g_O = tiled_s2g_O.get_slice(tidx)
 
     tQgQ = thr_g2s_QKV.partition_S(gQ)
     tQsQ = thr_g2s_QKV.partition_D(sQ)
@@ -186,6 +187,13 @@ def gqa_paged_decode_kernel(
     tPrP_copy_view = thr_s2r_QP.retile(tPrP)
     tOsVt_copy_view = thr_s2r_Vt.partition_S(sVt_warp)
     tOrVt_copy_view = thr_s2r_Vt.retile(tOrVt)
+
+    rO = cute.make_fragment_like(acc_O, dtype)
+    tOrO_copy_view = thr_r2s_PO.retile(rO)
+    tOsO_copy_view = thr_r2s_PO.partition_D(sO_warp)
+
+    tOsO = thr_s2g_O.partition_S(sO)
+    tOgO = thr_s2g_O.partition_D(gO)
 
     row_max = cute.make_rmem_tensor(
         (cute.size(acc_S_mn.shape[0]),),
@@ -375,19 +383,8 @@ def gqa_paged_decode_kernel(
                     r
                 ] * softmax_scale_log2 + cute.math.log2(row_sum_cta, fastmath=True)
 
-    rO = cute.make_fragment_like(acc_O, dtype)
     rO.store(acc_O.load().to(dtype))
-
-    thr_s2g_O = tiled_s2g_O.get_slice(tidx)
-
-    tOsO = thr_s2g_O.partition_S(sO)
-    tOgO = thr_s2g_O.partition_D(gO)
-
-    cute.copy(
-        tiled_r2s_PO,
-        thr_r2s_PO.retile(rO),
-        thr_r2s_PO.partition_D(sO_warp),
-    )
+    cute.copy(tiled_r2s_PO, tOrO_copy_view, tOsO_copy_view)
     cute.arch.sync_threads()
 
     for m in cutlass.range_constexpr(tOsO.shape[1]):
