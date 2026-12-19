@@ -1,0 +1,379 @@
+import cutlass
+import cutlass.cute as cute
+from cutlass._mlir.dialects import nvvm
+
+M_BLOCK_SIZE = 16
+N_BLOCK_SIZE = 64
+THREADS = 128
+NUM_WARPS = THREADS // 32
+LOG2_E = 1.4426950408889634
+
+
+@cute.jit
+def make_acc_tensor_mn_view(acc: cute.Tensor) -> cute.Tensor:
+    # ((2, 2), MMA_M, MMA_N) -> ((2, MMA_M), (2, MMA_N))
+    acc_layout = acc.layout
+    acc_layout_mn = cute.make_layout(
+        (
+            (acc_layout.shape[0][1], acc_layout.shape[1]),
+            (acc_layout.shape[0][0], acc_layout.shape[2]),
+        ),
+        stride=(
+            (acc_layout.stride[0][1], acc_layout.stride[1]),
+            (acc_layout.stride[0][0], acc_layout.stride[2]),
+        ),
+    )
+    return cute.make_tensor(acc.iterator, acc_layout_mn)
+
+
+@cute.kernel
+def mla_paged_prefill_kernel(
+    mQ_nope: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
+    mQ_pe: cute.Tensor,  # [total_q, num_qo_heads, head_dim_kpe], bf16
+    mCKV_cache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
+    mKPE_cache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
+    mQO_indptr: cute.Tensor,  # [len_indptr], int32
+    mKV_indptr: cute.Tensor,  # [len_indptr], int32
+    mKV_indices: cute.Tensor,  # [num_kv_indices], int32
+    mKV_last_page_len: cute.Tensor,  # [batch_size], int32
+    softmax_scale_log2: cute.Float32,
+    mO: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
+    mLse: cute.Tensor,  # [total_q, num_qo_heads], fp32
+    sQ_nope_layout: cute.Layout,
+    sQ_pe_layout: cute.Layout,
+    sCKV_layout: cute.Layout,
+    sKPE_layout: cute.Layout,
+    sP_layout: cute.Layout,
+    sRed_layout: cute.Layout,
+    tiled_g2s_QCKV: cute.TiledCopy,
+    tiled_g2s_QKPE: cute.TiledCopy,
+    tiled_mma: cute.TiledMma,
+    tiled_s2r_QP: cute.TiledCopy,
+    tiled_s2r_K: cute.TiledCopy,
+    tiled_s2r_CKVt: cute.TiledCopy,
+    tiled_r2s_PO: cute.TiledCopy,
+    tiled_s2g_O: cute.TiledCopy,
+):
+    tidx, _, _ = cute.arch.thread_idx()
+    token_idx, batch_idx, _ = cute.arch.block_idx()
+
+    qo_start = mQO_indptr[batch_idx]
+    qo_end = mQO_indptr[batch_idx + 1]
+    seqlen_q = qo_end - qo_start
+    kv_start = mKV_indptr[batch_idx]
+    kv_end = mKV_indptr[batch_idx + 1]
+    num_kv_pages = kv_end - kv_start
+
+    if token_idx >= seqlen_q:
+        nvvm.exit()
+
+    dtype = mQ_nope.element_type
+    num_qo_heads = mQ_nope.shape[1]
+    head_dim_ckv = mQ_nope.shape[2]
+    head_dim_kpe = mQ_pe.shape[2]
+
+    smem = cutlass.utils.SmemAllocator()
+    sQ_nope = smem.allocate_tensor(dtype, sQ_nope_layout, byte_alignment=16)
+    sQ_pe = smem.allocate_tensor(dtype, sQ_pe_layout, byte_alignment=16)
+    sCKV = smem.allocate_tensor(dtype, sCKV_layout, byte_alignment=16)
+    sKPE = smem.allocate_tensor(dtype, sKPE_layout, byte_alignment=16)
+    sP = smem.allocate_tensor(dtype, sP_layout, byte_alignment=16)
+    sRed = smem.allocate_tensor(cute.Float32, sRed_layout, byte_alignment=16)
+    sO = sQ_nope
+    sCKVt = cute.make_tensor(
+        sCKV.iterator,
+        cute.make_layout((head_dim_ckv, N_BLOCK_SIZE), stride=(1, head_dim_ckv)),
+    )
+
+    mQ_nope = cute.domain_offset((qo_start + token_idx, 0, 0), mQ_nope)
+    mQ_pe = cute.domain_offset((qo_start + token_idx, 0, 0), mQ_pe)
+    mO = cute.domain_offset((qo_start + token_idx, 0, 0), mO)
+
+    gQ_nope = cute.make_tensor(
+        mQ_nope.iterator.align(16),
+        cute.make_layout(
+            (num_qo_heads, head_dim_ckv), stride=(mQ_nope.stride[1], mQ_nope.stride[2])
+        ),
+    )
+    gQ_pe = cute.make_tensor(
+        mQ_pe.iterator.align(16),
+        cute.make_layout((num_qo_heads, head_dim_kpe), stride=(mQ_pe.stride[1], mQ_pe.stride[2])),
+    )
+    gO = cute.make_tensor(
+        mO.iterator.align(16),
+        cute.make_layout((num_qo_heads, head_dim_ckv), stride=(mO.stride[1], mO.stride[2])),
+    )
+    shape_S = (M_BLOCK_SIZE, N_BLOCK_SIZE)
+    cS = cute.make_identity_tensor(shape_S)
+
+    thr_g2s_QCKV = tiled_g2s_QCKV.get_slice(tidx)
+    thr_g2s_QKPE = tiled_g2s_QKPE.get_slice(tidx)
+    thr_mma = tiled_mma.get_slice(tidx)
+    thr_s2r_QP = tiled_s2r_QP.get_slice(tidx)
+    thr_s2r_K = tiled_s2r_K.get_slice(tidx)
+    thr_s2r_CKVt = tiled_s2r_CKVt.get_slice(tidx)
+    thr_r2s_PO = tiled_r2s_PO.get_slice(tidx)
+    thr_s2g_O = tiled_s2g_O.get_slice(tidx)
+
+    tQgQ_nope = thr_g2s_QCKV.partition_S(gQ_nope)
+    tQsQ_nope = thr_g2s_QCKV.partition_D(sQ_nope)
+    tCKVsCKV = thr_g2s_QCKV.partition_D(sCKV)
+    tQgQ_pe = thr_g2s_QKPE.partition_S(gQ_pe)
+    tQsQ_pe = thr_g2s_QKPE.partition_D(sQ_pe)
+    tKPEsKPE = thr_g2s_QKPE.partition_D(sKPE)
+
+    tSsQ_nope = thr_mma.partition_A(sQ_nope)
+    tSrQ_nope = thr_mma.make_fragment_A(tSsQ_nope)
+    tSsCKV = thr_mma.partition_B(sCKV)
+    tSrCKV = thr_mma.make_fragment_B(tSsCKV)
+    tSsQ_pe = thr_mma.partition_A(sQ_pe)
+    tSrQ_pe = thr_mma.make_fragment_A(tSsQ_pe)
+    tSsKPE = thr_mma.partition_B(sKPE)
+    tSrKPE = thr_mma.make_fragment_B(tSsKPE)
+    acc_S = cute.make_rmem_tensor(
+        thr_mma.partition_shape_C((M_BLOCK_SIZE, N_BLOCK_SIZE)), cute.Float32
+    )
+    acc_S_mn = make_acc_tensor_mn_view(acc_S)
+    tScS = thr_mma.partition_C(cS)
+    tScS_mn = make_acc_tensor_mn_view(tScS)
+
+    tPsP = thr_mma.partition_A(sP)
+    tPrP = thr_mma.make_fragment_A(tPsP)
+    tOsCKVt = thr_mma.partition_B(sCKVt)
+    tOrCKVt = thr_mma.make_fragment_B(tOsCKVt)
+    acc_O = thr_mma.make_fragment_C(thr_mma.partition_C(gO))
+    acc_O.fill(0.0)
+    acc_O_mn = make_acc_tensor_mn_view(acc_O)
+
+    tSsQ_nope_copy_view = thr_s2r_QP.partition_S(sQ_nope)
+    tSrQ_nope_copy_view = thr_s2r_QP.retile(tSrQ_nope)
+    tSsCKV_copy_view = thr_s2r_K.partition_S(sCKV)
+    tSrCKV_copy_view = thr_s2r_K.retile(tSrCKV)
+    tSsQ_pe_copy_view = thr_s2r_QP.partition_S(sQ_pe)
+    tSrQ_pe_copy_view = thr_s2r_QP.retile(tSrQ_pe)
+    tSsKPE_copy_view = thr_s2r_K.partition_S(sKPE)
+    tSrKPE_copy_view = thr_s2r_K.retile(tSrKPE)
+    rP = cute.make_fragment_like(acc_S, dtype)
+    tSrP_copy_view = thr_r2s_PO.retile(rP)
+    tSsP_copy_view = thr_r2s_PO.partition_D(sP)
+
+    tPsP_copy_view = thr_s2r_QP.partition_S(sP)
+    tPrP_copy_view = thr_s2r_QP.retile(tPrP)
+    tOsCKVt_copy_view = thr_s2r_CKVt.partition_S(sCKVt)
+    tOrCKVt_copy_view = thr_s2r_CKVt.retile(tOrCKVt)
+    rO = cute.make_fragment_like(acc_O, dtype)
+    tOrO_copy_view = thr_r2s_PO.retile(rO)
+    tOsO_copy_view = thr_r2s_PO.partition_D(sO)
+
+    tOsO = thr_s2g_O.partition_S(sO)
+    tOgO = thr_s2g_O.partition_D(gO)
+
+    row_max = cute.make_rmem_tensor((cute.size(acc_S_mn.shape[0]),), cute.Float32)
+    row_max.fill(-cute.Float32.inf)
+    row_sum = cute.make_rmem_tensor_like(row_max)
+    row_sum.fill(0.0)
+
+    cute.copy(tiled_g2s_QCKV, tQgQ_nope, tQsQ_nope)
+    cute.copy(tiled_g2s_QKPE, tQgQ_pe, tQsQ_pe)
+    cute.arch.cp_async_commit_group()
+
+    for n_block in range(num_kv_pages):
+        acc_S.fill(0.0)
+        page_id = mKV_indices[kv_start + n_block]
+        tCKVgCKV = thr_g2s_QCKV.partition_S(mCKV_cache[page_id, None, None])
+        tKPEgKPE = thr_g2s_QKPE.partition_S(mKPE_cache[page_id, None, None])
+        cute.copy(tiled_g2s_QCKV, tCKVgCKV, tCKVsCKV)
+        cute.copy(tiled_g2s_QKPE, tKPEgKPE, tKPEsKPE)
+        cute.arch.cp_async_commit_group()
+        cute.arch.cp_async_wait_group(0)
+        cute.arch.sync_threads()
+
+        cute.copy(
+            tiled_s2r_QP,
+            tSsQ_nope_copy_view[None, None, 0],
+            tSrQ_nope_copy_view[None, None, 0],
+        )
+        cute.copy(
+            tiled_s2r_K,
+            tSsCKV_copy_view[None, None, 0],
+            tSrCKV_copy_view[None, None, 0],
+        )
+        for k_tile in cutlass.range_constexpr(cute.size(tSsQ_nope_copy_view.shape[2])):
+            next_k_tile = k_tile + 1
+            if next_k_tile < cute.size(tSsQ_nope_copy_view.shape[2]):
+                cute.copy(
+                    tiled_s2r_QP,
+                    tSsQ_nope_copy_view[None, None, next_k_tile],
+                    tSrQ_nope_copy_view[None, None, next_k_tile],
+                )
+                cute.copy(
+                    tiled_s2r_K,
+                    tSsCKV_copy_view[None, None, next_k_tile],
+                    tSrCKV_copy_view[None, None, next_k_tile],
+                )
+            cute.gemm(
+                tiled_mma,
+                acc_S,
+                tSrQ_nope[None, None, k_tile],
+                tSrCKV[None, None, k_tile],
+                acc_S,
+            )
+
+        cute.copy(
+            tiled_s2r_QP,
+            tSsQ_pe_copy_view[None, None, 0],
+            tSrQ_pe_copy_view[None, None, 0],
+        )
+        cute.copy(
+            tiled_s2r_K,
+            tSsKPE_copy_view[None, None, 0],
+            tSrKPE_copy_view[None, None, 0],
+        )
+        for k_tile in cutlass.range_constexpr(cute.size(tSsQ_pe_copy_view.shape[2])):
+            next_k_tile = k_tile + 1
+            if next_k_tile < cute.size(tSsQ_pe_copy_view.shape[2]):
+                cute.copy(
+                    tiled_s2r_QP,
+                    tSsQ_pe_copy_view[None, None, next_k_tile],
+                    tSrQ_pe_copy_view[None, None, next_k_tile],
+                )
+                cute.copy(
+                    tiled_s2r_K,
+                    tSsKPE_copy_view[None, None, next_k_tile],
+                    tSrKPE_copy_view[None, None, next_k_tile],
+                )
+            cute.gemm(
+                tiled_mma,
+                acc_S,
+                tSrQ_pe[None, None, k_tile],
+                tSrKPE[None, None, k_tile],
+                acc_S,
+            )
+
+
+# q_nope, q_pe, ckv_cache, kpe_cache, qo_indptr, kv_indptr, kv_indices, kv_last_page_len, output,
+# lse are tensors on the GPU
+@cute.jit
+def solve(
+    q_nope: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
+    q_pe: cute.Tensor,  # [total_q, num_qo_heads, head_dim_kpe], bf16
+    ckv_cache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
+    kpe_cache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
+    qo_indptr: cute.Tensor,  # [len_indptr], int32
+    kv_indptr: cute.Tensor,  # [len_indptr], int32
+    kv_indices: cute.Tensor,  # [num_kv_indices], int32
+    kv_last_page_len: cute.Tensor,  # [batch_size], int32
+    sm_scale: cute.Float32,
+    output: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
+    lse: cute.Tensor,  # [total_q, num_qo_heads], fp32
+    total_q: cute.Int32,
+    num_pages: cute.Int32,
+    len_indptr: cute.Int32,
+    num_kv_indices: cute.Int32,
+    batch_size: cute.Int32,
+    max_seqlen_q: cute.Int32,
+    max_seqlen_k: cute.Int32,
+):
+    dtype = q_nope.element_type
+    head_dim_ckv = q_nope.shape[2]
+    head_dim_kpe = q_pe.shape[2]
+    softmax_scale_log2 = sm_scale * LOG2_E
+
+    sQ_nope_layout = cute.make_layout((M_BLOCK_SIZE, head_dim_ckv), stride=(head_dim_ckv, 1))
+    sQ_pe_layout = cute.make_layout((M_BLOCK_SIZE, head_dim_kpe), stride=(head_dim_kpe, 1))
+    sCKV_layout = cute.make_layout((N_BLOCK_SIZE, head_dim_ckv), stride=(head_dim_ckv, 1))
+    sKPE_layout = cute.make_layout((N_BLOCK_SIZE, head_dim_kpe), stride=(head_dim_kpe, 1))
+    sP_layout = cute.make_layout((M_BLOCK_SIZE, N_BLOCK_SIZE), stride=(N_BLOCK_SIZE, 1))
+    sRed_layout = cute.make_layout((NUM_WARPS, M_BLOCK_SIZE), stride=(M_BLOCK_SIZE, 1))
+
+    tiled_g2s_QCKV = cute.make_tiled_copy_tv(
+        cute.make_copy_atom(
+            cute.nvgpu.cpasync.CopyG2SOp(),
+            dtype,
+            num_bits_per_copy=128,
+        ),
+        cute.make_layout((2, 64), stride=(64, 1)),
+        cute.make_layout((1, 8)),
+    )
+    tiled_g2s_QKPE = cute.make_tiled_copy_tv(
+        cute.make_copy_atom(
+            cute.nvgpu.cpasync.CopyG2SOp(),
+            dtype,
+            num_bits_per_copy=128,
+        ),
+        cute.make_layout((16, 8), stride=(8, 1)),
+        cute.make_layout((1, 8)),
+    )
+
+    tiled_mma = cute.make_tiled_mma(
+        cute.make_mma_atom(
+            cute.nvgpu.warp.MmaF16BF16Op(
+                dtype,
+                cute.Float32,
+                (16, 8, 16),
+            )
+        ),
+        (1, NUM_WARPS, 1),
+        permutation_mnk=(16, 64, 16),
+    )
+
+    tiled_s2r_QP = cute.make_tiled_copy_A(
+        cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(False, 4), dtype),
+        tiled_mma,
+    )
+    tiled_s2r_K = cute.make_tiled_copy_B(
+        cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(False, 4), dtype),
+        tiled_mma,
+    )
+    tiled_s2r_CKVt = cute.make_tiled_copy_B(
+        cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(True, 4), dtype),
+        tiled_mma,
+    )
+    tiled_r2s_PO = cute.make_tiled_copy_C(
+        cute.make_copy_atom(cute.nvgpu.CopyUniversalOp(), dtype),
+        tiled_mma,
+    )
+    tiled_s2g_O = cute.make_tiled_copy_tv(
+        cute.make_copy_atom(
+            cute.nvgpu.CopyUniversalOp(),
+            dtype,
+            num_bits_per_copy=128,
+        ),
+        cute.make_layout((2, 64), stride=(64, 1)),
+        cute.make_layout((1, 8)),
+    )
+
+    mla_paged_prefill_kernel(
+        q_nope,
+        q_pe,
+        ckv_cache,
+        kpe_cache,
+        qo_indptr,
+        kv_indptr,
+        kv_indices,
+        kv_last_page_len,
+        softmax_scale_log2,
+        output,
+        lse,
+        sQ_nope_layout,
+        sQ_pe_layout,
+        sCKV_layout,
+        sKPE_layout,
+        sP_layout,
+        sRed_layout,
+        tiled_g2s_QCKV,
+        tiled_g2s_QKPE,
+        tiled_mma,
+        tiled_s2r_QP,
+        tiled_s2r_K,
+        tiled_s2r_CKVt,
+        tiled_r2s_PO,
+        tiled_s2g_O,
+    ).launch(
+        grid=[
+            max_seqlen_q,
+            batch_size,
+            1,
+        ],
+        block=[THREADS, 1, 1],
+    )
