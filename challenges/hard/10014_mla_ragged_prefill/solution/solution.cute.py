@@ -94,14 +94,14 @@ def threadquad_reduce_sum(val: cute.Float32) -> cute.Float32:
 
 @cute.kernel
 def mla_ragged_prefill_kernel(
-    mQ: cute.Tensor,
-    mK: cute.Tensor,
-    mV: cute.Tensor,
-    mQO_indptr: cute.Tensor,
-    mKV_indptr: cute.Tensor,
+    mQ: cute.Tensor,  # [total_q, num_qo_heads, qk_dim], bf16
+    mK: cute.Tensor,  # [total_kv, num_kv_heads, qk_dim], bf16
+    mV: cute.Tensor,  # [total_kv, num_kv_heads, vo_dim], bf16
+    mQO_indptr: cute.Tensor,  # [len_indptr], int32
+    mKV_indptr: cute.Tensor,  # [len_indptr], int32
     softmax_scale_log2: cute.Float32,
-    mO: cute.Tensor,
-    mLse: cute.Tensor,
+    mO: cute.Tensor,  # [total_q, num_qo_heads, vo_dim], bf16
+    mLse: cute.Tensor,  # [total_q, num_qo_heads], fp32
     sQ_layout: cute.Layout,
     sK_layout: cute.Layout,
     sV_layout: cute.Layout,
@@ -427,14 +427,14 @@ def mla_ragged_prefill_kernel(
 # q, k, v, qo_indptr, kv_indptr, output, lse are tensors on the GPU
 @cute.jit
 def solve(
-    q: cute.Tensor,
-    k: cute.Tensor,
-    v: cute.Tensor,
-    qo_indptr: cute.Tensor,
-    kv_indptr: cute.Tensor,
+    q: cute.Tensor,  # [total_q, num_qo_heads, qk_dim], bf16
+    k: cute.Tensor,  # [total_kv, num_kv_heads, qk_dim], bf16
+    v: cute.Tensor,  # [total_kv, num_kv_heads, vo_dim], bf16
+    qo_indptr: cute.Tensor,  # [len_indptr], int32
+    kv_indptr: cute.Tensor,  # [len_indptr], int32
     sm_scale: cute.Float32,
-    output: cute.Tensor,
-    lse: cute.Tensor,
+    output: cute.Tensor,  # [total_q, num_qo_heads, vo_dim], bf16
+    lse: cute.Tensor,  # [total_q, num_qo_heads], fp32
     total_q: cute.Int32,
     num_qo_heads: cute.Int32,
     total_kv: cute.Int32,

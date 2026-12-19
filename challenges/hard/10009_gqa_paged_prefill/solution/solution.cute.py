@@ -59,16 +59,16 @@ def threadquad_reduce_sum(val: cute.Float32) -> cute.Float32:
 
 @cute.kernel
 def gqa_paged_prefill_kernel(
-    mQ: cute.Tensor,
-    mK_cache: cute.Tensor,
-    mV_cache: cute.Tensor,
-    mQO_indptr: cute.Tensor,
-    mKV_indptr: cute.Tensor,
-    mKV_indices: cute.Tensor,
-    mKV_last_page_len: cute.Tensor,
+    mQ: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
+    mK_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+    mV_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+    mQO_indptr: cute.Tensor,  # [len_indptr], int32
+    mKV_indptr: cute.Tensor,  # [len_indptr], int32
+    mKV_indices: cute.Tensor,  # [num_kv_indices], int32
+    mKV_last_page_len: cute.Tensor,  # [last_page_lengths], int32
     softmax_scale_log2: cute.Float32,
-    mO: cute.Tensor,
-    mLse: cute.Tensor,
+    mO: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
+    mLse: cute.Tensor,  # [total_q, num_qo_heads], fp32
     sQ_layout: cute.Layout,
     sKV_layout: cute.Layout,
     tiled_g2s_QKV: cute.TiledCopy,
@@ -365,16 +365,16 @@ def gqa_paged_prefill_kernel(
 # on the GPU
 @cute.jit
 def solve(
-    q: cute.Tensor,
-    k_cache: cute.Tensor,
-    v_cache: cute.Tensor,
-    qo_indptr: cute.Tensor,
-    kv_indptr: cute.Tensor,
-    kv_indices: cute.Tensor,
-    kv_last_page_len: cute.Tensor,
+    q: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
+    k_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+    v_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+    qo_indptr: cute.Tensor,  # [len_indptr], int32
+    kv_indptr: cute.Tensor,  # [len_indptr], int32
+    kv_indices: cute.Tensor,  # [num_kv_indices], int32
+    kv_last_page_len: cute.Tensor,  # [last_page_lengths], int32
     sm_scale: cute.Float32,
-    output: cute.Tensor,
-    lse: cute.Tensor,
+    output: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
+    lse: cute.Tensor,  # [total_q, num_qo_heads], fp32
     total_q: cute.Int32,
     num_qo_heads: cute.Int32,
     head_dim: cute.Int32,

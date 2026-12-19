@@ -42,15 +42,15 @@ def threadquad_reduce_sum(val: cute.Float32) -> cute.Float32:
 
 @cute.kernel
 def gqa_paged_decode_kernel(
-    mQ: cute.Tensor,
-    mK_cache: cute.Tensor,
-    mV_cache: cute.Tensor,
-    mKV_indptr: cute.Tensor,
-    mKV_indices: cute.Tensor,
-    mKV_last_page_len: cute.Tensor,
+    mQ: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
+    mK_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+    mV_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+    mKV_indptr: cute.Tensor,  # [len_indptr], int32
+    mKV_indices: cute.Tensor,  # [num_kv_indices], int32
+    mKV_last_page_len: cute.Tensor,  # [batch_size], int32
     softmax_scale_log2: cute.Float32,
-    mO: cute.Tensor,
-    mLse: cute.Tensor,
+    mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
+    mLse: cute.Tensor,  # [batch_size, num_qo_heads], fp32
     sQ_layout: cute.Layout,
     sKV_layout: cute.Layout,
     sP_layout: cute.Layout,
@@ -399,15 +399,15 @@ def gqa_paged_decode_kernel(
 # q, k_cache, v_cache, kv_indptr, kv_indices, kv_last_page_len, output, lse are tensors on the GPU
 @cute.jit
 def solve(
-    q: cute.Tensor,
-    k_cache: cute.Tensor,
-    v_cache: cute.Tensor,
-    kv_indptr: cute.Tensor,
-    kv_indices: cute.Tensor,
-    kv_last_page_len: cute.Tensor,
+    q: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
+    k_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+    v_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+    kv_indptr: cute.Tensor,  # [len_indptr], int32
+    kv_indices: cute.Tensor,  # [num_kv_indices], int32
+    kv_last_page_len: cute.Tensor,  # [batch_size], int32
     sm_scale: cute.Float32,
-    output: cute.Tensor,
-    lse: cute.Tensor,
+    output: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
+    lse: cute.Tensor,  # [batch_size, num_qo_heads], fp32
     batch_size: cute.Int32,
     num_qo_heads: cute.Int32,
     head_dim: cute.Int32,
