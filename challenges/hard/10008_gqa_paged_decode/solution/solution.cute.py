@@ -122,25 +122,20 @@ def gqa_paged_decode_kernel(
     gK = cute.local_tile(mK_paged, (N_BLOCK_SIZE, head_dim), (0, 0, None))
     gV = cute.local_tile(mV_paged, (N_BLOCK_SIZE, head_dim), (0, 0, None))
     gO = cute.local_tile(mO, (M_BLOCK_SIZE, head_dim), (m_block, 0))
-    gO_warp = cute.local_tile(
-        mO,
-        (M_BLOCK_SIZE, head_dim // NUM_WARPS),
-        (m_block, warp_idx),
-    )
     cQO = cute.local_tile(
         cute.make_identity_tensor(mQ.shape),
         (M_BLOCK_SIZE, head_dim),
         (m_block, 0),
     )
-    shape_S = (M_BLOCK_SIZE, N_BLOCK_SIZE // NUM_WARPS)
+    shape_S = (M_BLOCK_SIZE, N_BLOCK_SIZE)
     cS = cute.make_identity_tensor(shape_S)
 
     thr_g2s_QKV = tiled_g2s_QKV.get_slice(tidx)
-    thr_mma = tiled_mma.get_slice(lane_idx)
-    thr_s2r_QP = tiled_s2r_QP.get_slice(lane_idx)
-    thr_s2r_K = tiled_s2r_K.get_slice(lane_idx)
-    thr_s2r_Vt = tiled_s2r_Vt.get_slice(lane_idx)
-    thr_r2s_PO = tiled_r2s_PO.get_slice(lane_idx)
+    thr_mma = tiled_mma.get_slice(tidx)
+    thr_s2r_QP = tiled_s2r_QP.get_slice(tidx)
+    thr_s2r_K = tiled_s2r_K.get_slice(tidx)
+    thr_s2r_Vt = tiled_s2r_Vt.get_slice(tidx)
+    thr_r2s_PO = tiled_r2s_PO.get_slice(tidx)
     thr_s2g_O = tiled_s2g_O.get_slice(tidx)
 
     tQgQ = thr_g2s_QKV.partition_S(gQ)
@@ -149,17 +144,12 @@ def gqa_paged_decode_kernel(
     tVsV = thr_g2s_QKV.partition_D(sV)
     tQOcQO = thr_g2s_QKV.partition_S(cQO)
 
-    sK_warp = cute.local_tile(sK, (N_BLOCK_SIZE // NUM_WARPS, head_dim), (warp_idx, 0))
-    sVt_warp = cute.local_tile(sVt, (head_dim // NUM_WARPS, N_BLOCK_SIZE), (warp_idx, 0))
-    sP_warp = cute.local_tile(sP, (M_BLOCK_SIZE, N_BLOCK_SIZE // NUM_WARPS), (0, warp_idx))
-    sO_warp = cute.local_tile(sO, (M_BLOCK_SIZE, head_dim // NUM_WARPS), (0, warp_idx))
-
     tSsQ = thr_mma.partition_A(sQ)
     tSrQ = thr_mma.make_fragment_A(tSsQ)
-    tSsK = thr_mma.partition_B(sK_warp)
+    tSsK = thr_mma.partition_B(sK)
     tSrK = thr_mma.make_fragment_B(tSsK)
     acc_S = cute.make_rmem_tensor(
-        thr_mma.partition_shape_C((M_BLOCK_SIZE, N_BLOCK_SIZE // NUM_WARPS)),
+        thr_mma.partition_shape_C(shape_S),
         cute.Float32,
     )
     acc_S_mn = make_acc_tensor_mn_view(acc_S)
@@ -167,24 +157,24 @@ def gqa_paged_decode_kernel(
 
     tPsP = thr_mma.partition_A(sP)
     tPrP = thr_mma.make_fragment_A(tPsP)
-    tOsVt = thr_mma.partition_B(sVt_warp)
+    tOsVt = thr_mma.partition_B(sVt)
     tOrVt = thr_mma.make_fragment_B(tOsVt)
-    acc_O = thr_mma.make_fragment_C(thr_mma.partition_C(gO_warp))
+    acc_O = thr_mma.make_fragment_C(thr_mma.partition_C(gO))
     acc_O.fill(0.0)
     acc_O_mn = make_acc_tensor_mn_view(acc_O)
 
     tSsQ_copy_view = thr_s2r_QP.partition_S(sQ)
     tSrQ_copy_view = thr_s2r_QP.retile(tSrQ)
-    tSsK_copy_view = thr_s2r_K.partition_S(sK_warp)
+    tSsK_copy_view = thr_s2r_K.partition_S(sK)
     tSrK_copy_view = thr_s2r_K.retile(tSrK)
     tPsP_copy_view = thr_s2r_QP.partition_S(sP)
     tPrP_copy_view = thr_s2r_QP.retile(tPrP)
-    tOsVt_copy_view = thr_s2r_Vt.partition_S(sVt_warp)
+    tOsVt_copy_view = thr_s2r_Vt.partition_S(sVt)
     tOrVt_copy_view = thr_s2r_Vt.retile(tOrVt)
 
     rO = cute.make_fragment_like(acc_O, dtype)
     tOrO_copy_view = thr_r2s_PO.retile(rO)
-    tOsO_copy_view = thr_r2s_PO.partition_D(sO_warp)
+    tOsO_copy_view = thr_r2s_PO.partition_D(sO)
 
     tOsO = thr_s2g_O.partition_S(sO)
     tOgO = thr_s2g_O.partition_D(gO)
@@ -261,10 +251,7 @@ def gqa_paged_decode_kernel(
         if n_block == num_kv_pages - 1:
             for r in cutlass.range_constexpr(cute.size(tScS_mn.shape[0])):
                 for c in cutlass.range_constexpr(cute.size(tScS_mn.shape[1])):
-                    if (
-                        tScS_mn[r, c][1] + warp_idx * (N_BLOCK_SIZE // NUM_WARPS)
-                        > mKV_last_page_len[batch_idx] - 1
-                    ):
+                    if tScS_mn[r, c][1] > mKV_last_page_len[batch_idx] - 1:
                         acc_S_mn[r, c] = -cutlass.Float32.inf
 
         for r in cutlass.range_constexpr(cute.size(row_max)):
@@ -312,7 +299,7 @@ def gqa_paged_decode_kernel(
         cute.copy(
             tiled_r2s_PO,
             thr_r2s_PO.retile(rP),
-            thr_r2s_PO.partition_D(sP_warp),
+            thr_r2s_PO.partition_D(sP),
         )
 
         cute.arch.cp_async_wait_group(1)
@@ -434,8 +421,8 @@ def solve(
                 (16, 8, 16),
             )
         ),
-        (1, 1, 1),
-        permutation_mnk=(16, 16, 16),
+        (1, NUM_WARPS, 1),
+        permutation_mnk=(16, 64, 16),
     )
     tiled_s2r_QP = cute.make_tiled_copy_A(
         cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(False, 4), dtype),
