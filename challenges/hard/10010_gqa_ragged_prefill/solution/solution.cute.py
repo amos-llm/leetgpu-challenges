@@ -99,17 +99,11 @@ class GQARaggedPrefillSm80:
         sm_scale: cute.Float32,
         output: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
         lse: cute.Tensor,  # [total_q, num_qo_heads], fp32
-        total_q: cute.Int32,
-        num_qo_heads: cute.Int32,
-        head_dim: cute.Int32,
-        total_kv: cute.Int32,
-        num_kv_heads: cute.Int32,
-        len_indptr: cute.Int32,
         max_seqlen_q: cute.Int32,
-        max_seqlen_k: cute.Int32,
     ):
         dtype = q.element_type
-        head_dim = output.shape[2]
+        num_qo_heads, head_dim = output.shape[1], output.shape[2]
+        len_indptr = qo_indptr.shape[0]
         sm_scale_log2 = sm_scale * LOG2_E
 
         sQ_layout = cute.make_layout((self.m_block_size, head_dim), stride=(head_dim, 1))
@@ -543,12 +537,5 @@ def solve(
         sm_scale,
         output,
         lse,
-        total_q,
-        num_qo_heads,
-        head_dim,
-        total_kv,
-        num_kv_heads,
-        len_indptr,
         max_seqlen_q,
-        max_seqlen_k,
     )

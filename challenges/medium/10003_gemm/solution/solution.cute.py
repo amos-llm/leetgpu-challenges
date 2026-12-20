@@ -38,14 +38,12 @@ class GemmSm80:
     @cute.jit
     def __call__(
         self,
-        A: cute.Tensor,
-        B: cute.Tensor,
-        C: cute.Tensor,
-        M: cute.Int32,
-        K: cute.Int32,
-        N: cute.Int32,
+        mA: cute.Tensor,
+        mB: cute.Tensor,
+        mC: cute.Tensor,
     ):
-        dtype = A.element_type
+        dtype = mA.element_type
+        M, N = mA.shape[0], mB.shape[0]
 
         sA_layout = cute.make_layout(
             (self.m_block_size, self.k_block_size, self.num_stages),
@@ -85,9 +83,9 @@ class GemmSm80:
         )
 
         self.kernel(
-            A,
-            B,
-            C,
+            mA,
+            mB,
+            mC,
             sA_layout,
             sB_layout,
             tiled_g2s_AB,
@@ -245,4 +243,4 @@ def solve(
     N: cute.Int32,
 ):
     op = GemmSm80()
-    op(A, B, C, M, K, N)
+    op(A, B, C)

@@ -60,10 +60,6 @@ class MLAPagedDecodeSm80:
         sm_scale: cute.Float32,
         output: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
         lse: cute.Tensor,  # [batch_size, num_qo_heads], fp32
-        batch_size: cute.Int32,
-        num_pages: cute.Int32,
-        len_indptr: cute.Int32,
-        num_kv_indices: cute.Int32,
     ):
         dtype = q_nope.element_type
         batch_size = q_nope.shape[0]
@@ -526,8 +522,4 @@ def solve(
         sm_scale,
         output,
         lse,
-        batch_size,
-        num_pages,
-        len_indptr,
-        num_kv_indices,
     )

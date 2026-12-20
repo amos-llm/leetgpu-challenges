@@ -62,15 +62,10 @@ class MLAPagedPrefillSm80:
         sm_scale: cute.Float32,
         output: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
         lse: cute.Tensor,  # [total_q, num_qo_heads], fp32
-        total_q: cute.Int32,
-        num_pages: cute.Int32,
-        len_indptr: cute.Int32,
-        num_kv_indices: cute.Int32,
-        batch_size: cute.Int32,
         max_seqlen_q: cute.Int32,
-        max_seqlen_k: cute.Int32,
     ):
         dtype = q_nope.element_type
+        batch_size = kv_last_page_len.shape[0]
         head_dim_ckv = q_nope.shape[2]
         head_dim_kpe = q_pe.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
@@ -546,11 +541,5 @@ def solve(
         sm_scale,
         output,
         lse,
-        total_q,
-        num_pages,
-        len_indptr,
-        num_kv_indices,
-        batch_size,
         max_seqlen_q,
-        max_seqlen_k,
     )

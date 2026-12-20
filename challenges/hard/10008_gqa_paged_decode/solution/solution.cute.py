@@ -59,16 +59,10 @@ class GQAPagedDecodeSm80:
         sm_scale: cute.Float32,
         output: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
         lse: cute.Tensor,  # [batch_size, num_qo_heads], fp32
-        batch_size: cute.Int32,
-        num_qo_heads: cute.Int32,
-        head_dim: cute.Int32,
-        num_pages: cute.Int32,
-        num_kv_heads: cute.Int32,
-        len_indptr: cute.Int32,
-        num_kv_indices: cute.Int32,
     ):
         dtype = q.element_type
-        head_dim = output.shape[2]
+        batch_size, num_qo_heads, head_dim = output.shape
+        num_kv_heads = k_cache.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
         group_size = num_qo_heads // num_kv_heads
 
@@ -523,11 +517,4 @@ def solve(
         sm_scale,
         output,
         lse,
-        batch_size,
-        num_qo_heads,
-        head_dim,
-        num_pages,
-        num_kv_heads,
-        len_indptr,
-        num_kv_indices,
     )

@@ -15,13 +15,12 @@ class RMSNormSm80:
     @cute.jit
     def __call__(
         self,
-        hidden_states: cute.Tensor,
-        weight: cute.Tensor,
-        output: cute.Tensor,
-        batch_size: cute.Int32,
-        hidden_size: cute.Int32,
+        mH: cute.Tensor,
+        mW: cute.Tensor,
+        mO: cute.Tensor,
     ):
-        self.kernel(hidden_states, weight, output).launch(
+        batch_size = mH.shape[0]
+        self.kernel(mH, mW, mO).launch(
             grid=[batch_size, 1, 1],
             block=[self.num_threads, 1, 1],
         )
@@ -102,4 +101,4 @@ def solve(
     hidden_size: cute.Int32,
 ):
     op = RMSNormSm80()
-    op(hidden_states, weight, output, batch_size, hidden_size)
+    op(hidden_states, weight, output)
