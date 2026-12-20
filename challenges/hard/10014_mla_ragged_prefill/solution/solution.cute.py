@@ -3,7 +3,7 @@ import cutlass.cute as cute
 from cutlass._mlir.dialects import nvvm
 
 M_BLOCK_SIZE = 64
-N_BLOCK_SIZE = 64
+N_BLOCK_SIZE = 32
 THREADS = 128
 LOG2_E = 1.4426950408889634
 
@@ -114,6 +114,7 @@ def mla_ragged_prefill_kernel(
     tiled_s2g_O: cute.TiledCopy,
 ):
     tidx, _, _ = cute.arch.thread_idx()
+    lane_idx = cute.arch.lane_idx()
     m_block, batch_idx, q_head_idx = cute.arch.block_idx()
 
     dtype = mQ.element_type
@@ -141,7 +142,7 @@ def mla_ragged_prefill_kernel(
     sV = smem.allocate_tensor(dtype, sV_layout, byte_alignment=16)
     sVt = cute.make_tensor(sV.iterator, cute.select(sV.layout, mode=[1, 0]))
     sO = cute.make_tensor(
-        sV.iterator,
+        sQ.iterator,
         cute.make_layout(
             (M_BLOCK_SIZE, head_dim_vo),
             stride=(head_dim_vo, 1),
@@ -355,6 +356,8 @@ def mla_ragged_prefill_kernel(
             s = acc_S_mn[r, None].load()
             row_max_cur = s.reduce(cute.ReductionOp.MAX, row_max[r], 0)
             row_max_cur = threadquad_reduce_max(row_max_cur)
+            if row_max_cur == -cute.Float32.inf:
+                row_max_cur = cute.Float32(0.0)
 
             p = cute.math.exp2(
                 (s - row_max_cur) * softmax_scale_log2,
@@ -400,11 +403,10 @@ def mla_ragged_prefill_kernel(
 
     cute.arch.cp_async_wait_group(0)
 
-    is_quad_leader = tScS_mn[0, 0][1] == 0
     for r in cutlass.range_constexpr(cute.size(row_sum)):
         row_sum_new = threadquad_reduce_sum(row_sum[r])
         acc_O_mn[r, None] = acc_O_mn[r, None].load() * cute.arch.rcp_approx(row_sum_new)
-        if is_quad_leader:
+        if lane_idx % 4 == 0:
             q_offset = q_block_start + tScS_mn[r, 0][0]
             if q_offset < seqlen_q:
                 mLse[qo_start + q_offset, q_head_idx] = (

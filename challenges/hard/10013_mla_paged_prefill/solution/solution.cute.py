@@ -26,6 +26,20 @@ def make_acc_tensor_mn_view(acc: cute.Tensor) -> cute.Tensor:
     return cute.make_tensor(acc.iterator, acc_layout_mn)
 
 
+@cute.jit
+def threadquad_reduce_max(val: cute.Float32) -> cute.Float32:
+    val = cute.arch.fmax(val, cute.arch.shuffle_sync_bfly(val, offset=2))
+    val = cute.arch.fmax(val, cute.arch.shuffle_sync_bfly(val, offset=1))
+    return val
+
+
+@cute.jit
+def threadquad_reduce_sum(val: cute.Float32) -> cute.Float32:
+    val += cute.arch.shuffle_sync_bfly(val, offset=2)
+    val += cute.arch.shuffle_sync_bfly(val, offset=1)
+    return val
+
+
 @cute.kernel
 def mla_paged_prefill_kernel(
     mQ_nope: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
@@ -55,6 +69,8 @@ def mla_paged_prefill_kernel(
     tiled_s2g_O: cute.TiledCopy,
 ):
     tidx, _, _ = cute.arch.thread_idx()
+    warp_idx = cute.arch.warp_idx()
+    lane_idx = cute.arch.lane_idx()
     token_idx, batch_idx, _ = cute.arch.block_idx()
 
     qo_start = mQO_indptr[batch_idx]
@@ -63,6 +79,9 @@ def mla_paged_prefill_kernel(
     kv_start = mKV_indptr[batch_idx]
     kv_end = mKV_indptr[batch_idx + 1]
     num_kv_pages = kv_end - kv_start
+    page_size = mCKV_cache.shape[1]
+    seqlen_kv = (num_kv_pages - 1) * page_size + mKV_last_page_len[batch_idx]
+    prefix = seqlen_kv - seqlen_q
 
     if token_idx >= seqlen_q:
         nvvm.exit()
@@ -250,6 +269,105 @@ def mla_paged_prefill_kernel(
                 acc_S,
             )
 
+        if token_idx + prefix < (n_block + 1) * N_BLOCK_SIZE - 1:
+            for r in cutlass.range_constexpr(cute.size(tScS_mn.shape[0])):
+                for c in cutlass.range_constexpr(cute.size(tScS_mn.shape[1])):
+                    if n_block * N_BLOCK_SIZE + tScS_mn[r, c][1] > token_idx + prefix:
+                        acc_S_mn[r, c] = -cute.Float32.inf
+
+        for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
+            s = acc_S_mn[r, None].load()
+            row_max_cur = s.reduce(cute.ReductionOp.MAX, row_max[r], 0)
+            row_max_cur = threadquad_reduce_max(row_max_cur)
+            if lane_idx % 4 == 0:
+                row = tScS_mn[r, 0][0]
+                sRed[row, warp_idx] = row_max_cur
+
+        cute.arch.sync_threads()
+
+        for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
+            row = tScS_mn[r, 0][0]
+            row_max_cur = -cute.Float32.inf
+            for w in cutlass.range_constexpr(NUM_WARPS):
+                row_max_cur = cute.arch.fmax(row_max_cur, sRed[row, w])
+
+            s = acc_S_mn[r, None].load()
+            p = cute.math.exp2(
+                (s - row_max_cur) * softmax_scale_log2,
+                fastmath=True,
+            )
+            acc_S_mn[r, None] = p
+
+            row_scale = cute.math.exp2(
+                (row_max[r] - row_max_cur) * softmax_scale_log2,
+                fastmath=True,
+            )
+            row_sum[r] = p.reduce(cute.ReductionOp.ADD, row_sum[r] * row_scale, 0)
+            acc_O_mn[r, None] = acc_O_mn[r, None].load() * row_scale
+
+            row_max[r] = row_max_cur
+
+        rP.store(acc_S.load().to(dtype))
+        cute.copy(tiled_r2s_PO, tSrP_copy_view, tSsP_copy_view)
+        cute.arch.sync_threads()
+
+        cute.copy(
+            tiled_s2r_QP,
+            tPsP_copy_view[None, None, 0],
+            tPrP_copy_view[None, None, 0],
+        )
+        cute.copy(
+            tiled_s2r_CKVt,
+            tOsCKVt_copy_view[None, None, 0],
+            tOrCKVt_copy_view[None, None, 0],
+        )
+        for k_tile in cutlass.range_constexpr(cute.size(tPsP_copy_view.shape[2])):
+            next_k_tile = k_tile + 1
+            if next_k_tile < cute.size(tPsP_copy_view.shape[2]):
+                cute.copy(
+                    tiled_s2r_QP,
+                    tPsP_copy_view[None, None, next_k_tile],
+                    tPrP_copy_view[None, None, next_k_tile],
+                )
+                cute.copy(
+                    tiled_s2r_CKVt,
+                    tOsCKVt_copy_view[None, None, next_k_tile],
+                    tOrCKVt_copy_view[None, None, next_k_tile],
+                )
+            cute.gemm(
+                tiled_mma,
+                acc_O,
+                tPrP[None, None, k_tile],
+                tOrCKVt[None, None, k_tile],
+                acc_O,
+            )
+        cute.arch.sync_threads()
+
+    for r in cutlass.range_constexpr(cute.size(row_sum)):
+        row_sum_cur = threadquad_reduce_sum(row_sum[r])
+        if lane_idx % 4 == 0:
+            row = tScS_mn[r, 0][0]
+            sRed[row, warp_idx] = row_sum_cur
+    cute.arch.sync_threads()
+
+    for r in cutlass.range_constexpr(cute.size(row_sum)):
+        row = tScS_mn[r, 0][0]
+        row_sum_cur = cute.Float32(0.0)
+        for w in cutlass.range_constexpr(NUM_WARPS):
+            row_sum_cur += sRed[row, w]
+        inv_sum = cute.arch.rcp_approx(row_sum_cur)
+        acc_O_mn[r, None] = acc_O_mn[r, None].load() * inv_sum
+        if lane_idx % 4 == 0:
+            mLse[qo_start + token_idx, row] = (
+                cute.math.log2(row_sum_cur, fastmath=True) + row_max[r] * softmax_scale_log2
+            )
+
+    rO.store(acc_O.load().to(dtype))
+    cute.copy(tiled_r2s_PO, tOrO_copy_view, tOsO_copy_view)
+    cute.arch.sync_threads()
+    for m in cutlass.range_constexpr(tOsO.shape[1]):
+        cute.copy(tiled_s2g_O, tOsO[None, m, None], tOgO[None, m, None])
+
 
 # q_nope, q_pe, ckv_cache, kpe_cache, qo_indptr, kv_indptr, kv_indices, kv_last_page_len, output,
 # lse are tensors on the GPU
@@ -284,7 +402,7 @@ def solve(
     sCKV_layout = cute.make_layout((N_BLOCK_SIZE, head_dim_ckv), stride=(head_dim_ckv, 1))
     sKPE_layout = cute.make_layout((N_BLOCK_SIZE, head_dim_kpe), stride=(head_dim_kpe, 1))
     sP_layout = cute.make_layout((M_BLOCK_SIZE, N_BLOCK_SIZE), stride=(N_BLOCK_SIZE, 1))
-    sRed_layout = cute.make_layout((NUM_WARPS, M_BLOCK_SIZE), stride=(M_BLOCK_SIZE, 1))
+    sRed_layout = cute.make_layout((M_BLOCK_SIZE, NUM_WARPS), stride=(NUM_WARPS, 1))
 
     tiled_g2s_QCKV = cute.make_tiled_copy_tv(
         cute.make_copy_atom(

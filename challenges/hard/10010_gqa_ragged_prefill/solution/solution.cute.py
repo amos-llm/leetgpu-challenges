@@ -100,6 +100,7 @@ def gqa_ragged_prefill_kernel(
     tiled_s2g_O: cute.TiledCopy,
 ):
     tidx, _, _ = cute.arch.thread_idx()
+    lane_idx = cute.arch.lane_idx()
     m_block, batch_idx, q_head_idx = cute.arch.block_idx()
     kv_head_idx = q_head_idx // (mQ.shape[1] // mK.shape[1])
 
@@ -366,12 +367,11 @@ def gqa_ragged_prefill_kernel(
 
     cute.arch.cp_async_wait_group(0)
 
-    is_quad_leader = tScS_mn[0, 0][1] == 0
     for r in cutlass.range_constexpr(cute.size(row_sum)):
         row_sum_new = threadquad_reduce_sum(row_sum[r])
         inv_sum = cute.arch.rcp_approx(row_sum_new)
         acc_O_mn[r, None] = acc_O_mn[r, None].load() * inv_sum
-        if is_quad_leader:
+        if lane_idx % 4 == 0:
             query_pos = q_block_start + tScS_mn[r, 0][0]
             if query_pos < seqlen_q:
                 mLse[qo_start + query_pos, q_head_idx] = row_max[r] * softmax_scale_log2 + (

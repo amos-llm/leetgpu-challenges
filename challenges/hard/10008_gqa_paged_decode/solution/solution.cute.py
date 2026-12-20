@@ -54,6 +54,7 @@ def gqa_paged_decode_kernel(
     sQ_layout: cute.Layout,
     sKV_layout: cute.Layout,
     sP_layout: cute.Layout,
+    sRed_layout: cute.Layout,
     tiled_g2s_QKV: cute.TiledCopy,
     tiled_mma: cute.TiledMma,
     tiled_s2r_QP: cute.TiledCopy,
@@ -82,14 +83,7 @@ def gqa_paged_decode_kernel(
     sV = smem.allocate_tensor(dtype, sKV_layout, byte_alignment=16)
     sVt = cute.make_tensor(sV.iterator, cute.select(sV.layout, mode=[1, 0]))
     sO = sQ
-    sRowMaxWarp = smem.allocate_tensor(
-        cute.Float32,
-        cute.make_layout((NUM_WARPS, M_BLOCK_SIZE)),
-    )
-    sRowSumWarp = smem.allocate_tensor(
-        cute.Float32,
-        cute.make_layout((NUM_WARPS, M_BLOCK_SIZE)),
-    )
+    sRed = smem.allocate_tensor(cute.Float32, sRed_layout, byte_alignment=16)
 
     mQ = cute.domain_offset((batch_idx, kv_head_idx * group_size, 0), mQ)
     mQ = cute.make_tensor(
@@ -279,7 +273,7 @@ def gqa_paged_decode_kernel(
                 acc_S_mn[r, None].load().reduce(cute.ReductionOp.MAX, row_max[r], 0)
             )
             if lane_idx % 4 == 0:
-                sRowMaxWarp[warp_idx, row] = row_max_warp
+                sRed[row, warp_idx] = row_max_warp
 
         cute.arch.sync_threads()
         if n_block + 1 < num_kv_pages:
@@ -296,12 +290,9 @@ def gqa_paged_decode_kernel(
             s = acc_S_mn[r, None].load()
             row_max_cta = -cute.Float32.inf
             for w in cutlass.range_constexpr(NUM_WARPS):
-                row_max_cta = cute.arch.fmax(row_max_cta, sRowMaxWarp[w, row])
+                row_max_cta = cute.arch.fmax(row_max_cta, sRed[row, w])
             row_max_prev = row_max[r]
             row_max[r] = row_max_cta
-
-            if row_max_cta == -cute.Float32.inf:
-                row_max_cta = 0.0
 
             p = cute.math.exp2(
                 (s - row_max_cta) * softmax_scale_log2,
@@ -365,14 +356,14 @@ def gqa_paged_decode_kernel(
         row = tScS_mn[r, 0][0]
         row_sum_warp = threadquad_reduce_sum(row_sum[r])
         if lane_idx % 4 == 0:
-            sRowSumWarp[warp_idx, row] = row_sum_warp
+            sRed[row, warp_idx] = row_sum_warp
     cute.arch.sync_threads()
 
     for r in cutlass.range_constexpr(cute.size(row_sum)):
         row = tScS_mn[r, 0][0]
         row_sum_cta = cute.Float32(0.0)
         for w in cutlass.range_constexpr(NUM_WARPS):
-            row_sum_cta += sRowSumWarp[w, row]
+            row_sum_cta += sRed[row, w]
         inv_sum = cute.Float32(0.0)
         if row_sum_cta > cute.Float32(0.0):
             inv_sum = cute.arch.rcp_approx(row_sum_cta)
@@ -424,6 +415,7 @@ def solve(
     sQ_layout = cute.make_layout((M_BLOCK_SIZE, head_dim), stride=(head_dim, 1))
     sKV_layout = cute.make_layout((N_BLOCK_SIZE, head_dim), stride=(head_dim, 1))
     sP_layout = cute.make_layout((M_BLOCK_SIZE, N_BLOCK_SIZE), stride=(N_BLOCK_SIZE, 1))
+    sRed_layout = cute.make_layout((M_BLOCK_SIZE, NUM_WARPS), stride=(NUM_WARPS, 1))
 
     tiled_g2s_QKV = cute.make_tiled_copy_tv(
         cute.make_copy_atom(
@@ -484,6 +476,7 @@ def solve(
         sQ_layout,
         sKV_layout,
         sP_layout,
+        sRed_layout,
         tiled_g2s_QKV,
         tiled_mma,
         tiled_s2r_QP,
