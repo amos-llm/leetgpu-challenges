@@ -1,74 +1,95 @@
 import cutlass
 import cutlass.cute as cute
 
-WARP_SIZE = 32
-THREADS = 256
-EPS = 1e-06
 
+class RMSNormSm80:
+    def __init__(
+        self,
+        num_threads: int = 256,
+        eps: float = 1e-6,
+    ):
+        self.num_threads = num_threads
+        self.num_warps = num_threads // 32
+        self.eps = eps
 
-@cute.kernel
-def fused_add_rmsnorm_kernel(
-    mH: cute.Tensor,
-    mW: cute.Tensor,
-    mO: cute.Tensor,
-):
-    tidx, _, _ = cute.arch.thread_idx()
-    bidx, _, _ = cute.arch.block_idx()
-    lane = cute.arch.lane_idx()
-    warp = cute.arch.warp_idx()
+    @cute.jit
+    def __call__(
+        self,
+        hidden_states: cute.Tensor,
+        weight: cute.Tensor,
+        output: cute.Tensor,
+        batch_size: cute.Int32,
+        hidden_size: cute.Int32,
+    ):
+        self.kernel(hidden_states, weight, output).launch(
+            grid=[batch_size, 1, 1],
+            block=[self.num_threads, 1, 1],
+        )
 
-    hidden_size = mH.shape[1]
+    @cute.kernel
+    def kernel(
+        self,
+        mH: cute.Tensor,
+        mW: cute.Tensor,
+        mO: cute.Tensor,
+    ):
+        tidx, _, _ = cute.arch.thread_idx()
+        bidx, _, _ = cute.arch.block_idx()
+        warp_idx = cute.arch.warp_idx()
+        lane_idx = cute.arch.lane_idx()
 
-    tiled_copy = cute.make_tiled_copy_tv(
-        cute.make_copy_atom(
-            cute.nvgpu.CopyUniversalOp(),
-            mH.element_type,
-            num_bits_per_copy=128,
-        ),
-        cute.make_layout((THREADS,)),
-        cute.make_layout((128 // mH.element_type.width,)),
-    )
+        hidden_size = mH.shape[1]
 
-    thr_copy = tiled_copy.get_slice(tidx)
+        tiled_copy = cute.make_tiled_copy_tv(
+            cute.make_copy_atom(
+                cute.nvgpu.CopyUniversalOp(),
+                mH.element_type,
+                num_bits_per_copy=128,
+            ),
+            cute.make_layout((self.num_threads,)),
+            cute.make_layout((128 // mH.element_type.width,)),
+        )
 
-    gH = mH[bidx, None]
-    gO = mO[bidx, None]
+        thr_copy = tiled_copy.get_slice(tidx)
 
-    tHgH = thr_copy.partition_S(gH)
-    tHrH = cute.make_fragment_like(tHgH)
-    tHrH.fill(0)
-    tWgW = thr_copy.partition_S(mW)
-    tWrW = cute.make_fragment_like(tWgW)
-    tWrW.fill(0)
-    tOgO = thr_copy.partition_D(gO)
-    tOrO = cute.make_fragment_like(tOgO)
+        gH = mH[bidx, None]
+        gO = mO[bidx, None]
 
-    tHcH = thr_copy.partition_S(cute.make_identity_tensor(gH.shape))
-    tHpH = cute.make_rmem_tensor((1, tHcH.shape[1]), cute.Boolean)
-    for i in range(cute.size(tHcH, mode=[1])):
-        tHpH[0, i] = tHcH[0, i][0] < hidden_size
+        tHgH = thr_copy.partition_S(gH)
+        tHrH = cute.make_fragment_like(tHgH)
+        tHrH.fill(0)
+        tWgW = thr_copy.partition_S(mW)
+        tWrW = cute.make_fragment_like(tWgW)
+        tWrW.fill(0)
+        tOgO = thr_copy.partition_D(gO)
+        tOrO = cute.make_fragment_like(tOgO)
 
-    cute.copy(tiled_copy, tHgH, tHrH, pred=tHpH)
-    cute.copy(tiled_copy, tWgW, tWrW, pred=tHpH)
+        tHcH = thr_copy.partition_S(cute.make_identity_tensor(gH.shape))
+        tHpH = cute.make_rmem_tensor((1, tHcH.shape[1]), cute.Boolean)
+        for i in range(cute.size(tHcH, mode=[1])):
+            tHpH[0, i] = tHcH[0, i][0] < hidden_size
 
-    h = tHrH.load().to(cute.Float32)
-    w = tWrW.load().to(cute.Float32)
+        cute.copy(tiled_copy, tHgH, tHrH, pred=tHpH)
+        cute.copy(tiled_copy, tWgW, tWrW, pred=tHpH)
 
-    sum_sq = (h * h).reduce(cute.ReductionOp.ADD, 0.0, 0)
-    for offset in (16, 8, 4, 2, 1):
-        sum_sq += cute.arch.shuffle_sync_bfly(sum_sq, offset)
-    smem = cutlass.utils.SmemAllocator()
-    sSumSq = smem.allocate_tensor(cute.Float32, cute.make_layout((THREADS // WARP_SIZE,)))
-    if lane == 0:
-        sSumSq[warp] = sum_sq
-    cute.arch.sync_threads()
+        h = tHrH.load().to(cute.Float32)
+        w = tWrW.load().to(cute.Float32)
 
-    sum_sq = cute.Float32(sSumSq.load().reduce(cute.ReductionOp.ADD, 0.0, 0))
-    inv_rms = cute.math.rsqrt(sum_sq / hidden_size + EPS)
-    y = h * inv_rms * w
+        sum_sq = (h * h).reduce(cute.ReductionOp.ADD, 0.0, 0)
+        for offset in (16, 8, 4, 2, 1):
+            sum_sq += cute.arch.shuffle_sync_bfly(sum_sq, offset)
+        smem = cutlass.utils.SmemAllocator()
+        sSumSq = smem.allocate_tensor(cute.Float32, cute.make_layout((self.num_warps,)))
+        if lane_idx == 0:
+            sSumSq[warp_idx] = sum_sq
+        cute.arch.sync_threads()
 
-    tOrO.store(y.to(mO.element_type))
-    cute.copy(tiled_copy, tOrO, tOgO, pred=tHpH)
+        sum_sq = cute.Float32(sSumSq.load().reduce(cute.ReductionOp.ADD, 0.0, 0))
+        inv_rms = cute.math.rsqrt(sum_sq / hidden_size + self.eps)
+        y = h * inv_rms * w
+
+        tOrO.store(y.to(mO.element_type))
+        cute.copy(tiled_copy, tOrO, tOgO, pred=tHpH)
 
 
 # hidden_states, weight, output are tensors on the GPU
@@ -80,7 +101,5 @@ def solve(
     batch_size: cute.Int32,
     hidden_size: cute.Int32,
 ):
-    fused_add_rmsnorm_kernel(hidden_states, weight, output).launch(
-        grid=[batch_size, 1, 1],
-        block=[THREADS, 1, 1],
-    )
+    op = RMSNormSm80()
+    op(hidden_states, weight, output, batch_size, hidden_size)
