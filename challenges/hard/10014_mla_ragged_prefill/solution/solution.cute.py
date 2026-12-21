@@ -60,7 +60,7 @@ class MLARaggedPrefillSm80:
         seqlen_kv: cute.Int32,
         n_block: cute.Int32,
     ):
-        k_pred = cute.make_rmem_tensor(
+        tKpK = cute.make_rmem_tensor(
             cute.make_layout(
                 (
                     cute.size(tKcK, mode=[0, 1]),
@@ -71,7 +71,7 @@ class MLARaggedPrefillSm80:
             ),
             cute.Boolean,
         )
-        v_pred = cute.make_rmem_tensor(
+        tVpV = cute.make_rmem_tensor(
             cute.make_layout(
                 (
                     cute.size(tVcV, mode=[0, 1]),
@@ -83,9 +83,9 @@ class MLARaggedPrefillSm80:
             cute.Boolean,
         )
         for n in cutlass.range_constexpr(cute.size(tKcK.shape[1])):
-            k_pred[0, n, 0] = tKcK[0, n, 0, n_block][0] < seqlen_kv
-            v_pred[0, n, 0] = tVcV[0, n, 0, n_block][0] < seqlen_kv
-        return k_pred, v_pred
+            tKpK[0, n, 0] = tKcK[0, n, 0, n_block][0] < seqlen_kv
+            tVpV[0, n, 0] = tVcV[0, n, 0, n_block][0] < seqlen_kv
+        return tKpK, tVpV
 
     @staticmethod
     @cute.jit
@@ -104,20 +104,20 @@ class MLARaggedPrefillSm80:
     @cute.jit
     def __call__(
         self,
-        q: cute.Tensor,  # [total_q, num_qo_heads, qk_dim], bf16
-        k: cute.Tensor,  # [total_kv, num_kv_heads, qk_dim], bf16
-        v: cute.Tensor,  # [total_kv, num_kv_heads, vo_dim], bf16
-        qo_indptr: cute.Tensor,  # [len_indptr], int32
-        kv_indptr: cute.Tensor,  # [len_indptr], int32
+        mQ: cute.Tensor,  # [total_q, num_qo_heads, qk_dim], bf16
+        mK: cute.Tensor,  # [total_kv, num_kv_heads, qk_dim], bf16
+        mV: cute.Tensor,  # [total_kv, num_kv_heads, vo_dim], bf16
+        mQO_indptr: cute.Tensor,  # [len_indptr], int32
+        mKV_indptr: cute.Tensor,  # [len_indptr], int32
         sm_scale: cute.Float32,
-        output: cute.Tensor,  # [total_q, num_qo_heads, vo_dim], bf16
-        lse: cute.Tensor,  # [total_q, num_qo_heads], fp32
+        mO: cute.Tensor,  # [total_q, num_qo_heads, vo_dim], bf16
+        mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
         max_seqlen_q: cute.Int32,
     ):
-        dtype = q.element_type
-        num_qo_heads, head_dim_qk = q.shape[1], q.shape[2]
-        head_dim_vo = v.shape[2]
-        len_indptr = qo_indptr.shape[0]
+        dtype = mQ.element_type
+        num_qo_heads, head_dim_qk = mQ.shape[1], mQ.shape[2]
+        head_dim_vo = mV.shape[2]
+        len_indptr = mQO_indptr.shape[0]
         sm_scale_log2 = sm_scale * LOG2_E
 
         sQ_layout = cute.make_layout((self.m_block_size, head_dim_qk), stride=(head_dim_qk, 1))
@@ -183,14 +183,14 @@ class MLARaggedPrefillSm80:
         )
 
         self.kernel(
-            q,
-            k,
-            v,
-            qo_indptr,
-            kv_indptr,
+            mQ,
+            mK,
+            mV,
+            mQO_indptr,
+            mKV_indptr,
             sm_scale_log2,
-            output,
-            lse,
+            mO,
+            mLSE,
             sQ_layout,
             sK_layout,
             sV_layout,
@@ -220,7 +220,7 @@ class MLARaggedPrefillSm80:
         mKV_indptr: cute.Tensor,  # [len_indptr], int32
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [total_q, num_qo_heads, vo_dim], bf16
-        mLse: cute.Tensor,  # [total_q, num_qo_heads], fp32
+        mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
         sQ_layout: cute.Layout,
         sK_layout: cute.Layout,
         sV_layout: cute.Layout,
@@ -398,12 +398,12 @@ class MLARaggedPrefillSm80:
         )
 
         last_n_block = num_n_blocks - 1
-        last_k_pred, last_v_pred = self.make_kv_pred(tKcK, tVcV, seqlen_kv, last_n_block)
+        tKpK, tVpV = self.make_kv_pred(tKcK, tVcV, seqlen_kv, last_n_block)
         cute.copy(
             tiled_g2s_QKV,
             tKgK[None, None, None, last_n_block],
             tKsK,
-            pred=last_k_pred,
+            pred=tKpK,
         )
         cute.arch.cp_async_commit_group()
 
@@ -414,7 +414,7 @@ class MLARaggedPrefillSm80:
                     tiled_g2s_QKV,
                     tVgV[None, None, None, n_block],
                     tVsV,
-                    pred=last_v_pred,
+                    pred=tVpV,
                 )
             else:
                 cute.copy(tiled_g2s_QKV, tVgV[None, None, None, n_block], tVsV)
@@ -432,24 +432,24 @@ class MLARaggedPrefillSm80:
                 tSsK_copy_view[None, None, 0],
                 tSrK_copy_view[None, None, 0],
             )
-            for k_tile in cutlass.range_constexpr(cute.size(tSsQ_copy_view.shape[2])):
-                next_k_tile = k_tile + 1
-                if next_k_tile < cute.size(tSsQ_copy_view.shape[2]):
+            for k_block in cutlass.range_constexpr(cute.size(tSsQ_copy_view.shape[2])):
+                next_k_block = k_block + 1
+                if next_k_block < cute.size(tSsQ_copy_view.shape[2]):
                     cute.copy(
                         tiled_s2r_Q,
-                        tSsQ_copy_view[None, None, next_k_tile],
-                        tSrQ_copy_view[None, None, next_k_tile],
+                        tSsQ_copy_view[None, None, next_k_block],
+                        tSrQ_copy_view[None, None, next_k_block],
                     )
                     cute.copy(
                         tiled_s2r_K,
-                        tSsK_copy_view[None, None, next_k_tile],
-                        tSrK_copy_view[None, None, next_k_tile],
+                        tSsK_copy_view[None, None, next_k_block],
+                        tSrK_copy_view[None, None, next_k_block],
                     )
                 cute.gemm(
                     tiled_mma,
                     acc_S,
-                    tSrQ[None, None, k_tile],
-                    tSrK[None, None, k_tile],
+                    tSrQ[None, None, k_block],
+                    tSrK[None, None, k_block],
                     acc_S,
                 )
 
@@ -503,19 +503,19 @@ class MLARaggedPrefillSm80:
                 tOsVt_copy_view[None, None, 0],
                 tOrVt_copy_view[None, None, 0],
             )
-            for k_tile in cutlass.range_constexpr(cute.size(tOsVt_copy_view.shape[2])):
-                next_k_tile = k_tile + 1
-                if next_k_tile < cute.size(tOsVt_copy_view.shape[2]):
+            for k_block in cutlass.range_constexpr(cute.size(tOsVt_copy_view.shape[2])):
+                next_k_block = k_block + 1
+                if next_k_block < cute.size(tOsVt_copy_view.shape[2]):
                     cute.copy(
                         tiled_s2r_Vt,
-                        tOsVt_copy_view[None, None, next_k_tile],
-                        tOrVt_copy_view[None, None, next_k_tile],
+                        tOsVt_copy_view[None, None, next_k_block],
+                        tOrVt_copy_view[None, None, next_k_block],
                     )
                 cute.gemm(
                     tiled_mma,
                     acc_O,
-                    tOrP[None, None, k_tile],
-                    tOrVt[None, None, k_tile],
+                    tOrP[None, None, k_block],
+                    tOrVt[None, None, k_block],
                     acc_O,
                 )
             cute.arch.sync_threads()
@@ -528,7 +528,7 @@ class MLARaggedPrefillSm80:
             if lane_idx % 4 == 0:
                 q_offset = q_block_start + tScS_mn[r, 0][0]
                 if q_offset < seqlen_q:
-                    mLse[qo_start + q_offset, q_head_idx] = (
+                    mLSE[qo_start + q_offset, q_head_idx] = (
                         cute.math.log2(row_sum_new, fastmath=True) + row_max[r] * sm_scale_log2
                     )
 

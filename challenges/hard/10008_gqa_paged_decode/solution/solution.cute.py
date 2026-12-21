@@ -50,19 +50,19 @@ class GQAPagedDecodeSm80:
     @cute.jit
     def __call__(
         self,
-        q: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
-        k_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
-        v_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
-        kv_indptr: cute.Tensor,  # [len_indptr], int32
-        kv_indices: cute.Tensor,  # [num_kv_indices], int32
-        kv_last_page_len: cute.Tensor,  # [batch_size], int32
+        mQ: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
+        mK_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+        mV_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+        mKV_indptr: cute.Tensor,  # [len_indptr], int32
+        mKV_indices: cute.Tensor,  # [num_kv_indices], int32
+        mKV_last_page_len: cute.Tensor,  # [batch_size], int32
         sm_scale: cute.Float32,
-        output: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
-        lse: cute.Tensor,  # [batch_size, num_qo_heads], fp32
+        mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
+        mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
     ):
-        dtype = q.element_type
-        batch_size, num_qo_heads, head_dim = output.shape
-        num_kv_heads = k_cache.shape[2]
+        dtype = mQ.element_type
+        batch_size, num_qo_heads, head_dim = mO.shape
+        num_kv_heads = mK_cache.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
         group_size = num_qo_heads // num_kv_heads
 
@@ -122,15 +122,15 @@ class GQAPagedDecodeSm80:
         )
 
         self.kernel(
-            q,
-            k_cache,
-            v_cache,
-            kv_indptr,
-            kv_indices,
-            kv_last_page_len,
+            mQ,
+            mK_cache,
+            mV_cache,
+            mKV_indptr,
+            mKV_indices,
+            mKV_last_page_len,
             sm_scale_log2,
-            output,
-            lse,
+            mO,
+            mLSE,
             sQ_layout,
             sKV_layout,
             sP_layout,
@@ -162,7 +162,7 @@ class GQAPagedDecodeSm80:
         mKV_last_page_len: cute.Tensor,  # [batch_size], int32
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
-        mLse: cute.Tensor,  # [batch_size, num_qo_heads], fp32
+        mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
         sQ_layout: cute.Layout,
         sKV_layout: cute.Layout,
         sP_layout: cute.Layout,
@@ -205,20 +205,20 @@ class GQAPagedDecodeSm80:
                 stride=(mQ.stride[1], mQ.stride[2]),
             ),
         )
-        mK_paged = cute.domain_offset((0, 0, kv_head_idx, 0), mK_cache)
-        mK_paged = cute.make_tensor(
-            mK_paged.iterator.align(16),
+        mK = cute.domain_offset((0, 0, kv_head_idx, 0), mK_cache)
+        mK = cute.make_tensor(
+            mK.iterator.align(16),
             cute.make_layout(
                 (page_size, head_dim, num_total_pages),
-                stride=(mK_paged.stride[1], mK_paged.stride[3], mK_paged.stride[0]),
+                stride=(mK.stride[1], mK.stride[3], mK.stride[0]),
             ),
         )
-        mV_paged = cute.domain_offset((0, 0, kv_head_idx, 0), mV_cache)
-        mV_paged = cute.make_tensor(
-            mV_paged.iterator.align(16),
+        mV = cute.domain_offset((0, 0, kv_head_idx, 0), mV_cache)
+        mV = cute.make_tensor(
+            mV.iterator.align(16),
             cute.make_layout(
                 (page_size, head_dim, num_total_pages),
-                stride=(mV_paged.stride[1], mV_paged.stride[3], mV_paged.stride[0]),
+                stride=(mV.stride[1], mV.stride[3], mV.stride[0]),
             ),
         )
         mO = cute.domain_offset((batch_idx, kv_head_idx * group_size, 0), mO)
@@ -231,8 +231,8 @@ class GQAPagedDecodeSm80:
         )
 
         gQ = cute.local_tile(mQ, (self.m_block_size, head_dim), (m_block, 0))
-        gK = cute.local_tile(mK_paged, (self.n_block_size, head_dim), (0, 0, None))
-        gV = cute.local_tile(mV_paged, (self.n_block_size, head_dim), (0, 0, None))
+        gK = cute.local_tile(mK, (self.n_block_size, head_dim), (0, 0, None))
+        gV = cute.local_tile(mV, (self.n_block_size, head_dim), (0, 0, None))
         gO = cute.local_tile(mO, (self.m_block_size, head_dim), (m_block, 0))
         cQO = cute.local_tile(
             cute.make_identity_tensor(mQ.shape),
@@ -267,8 +267,8 @@ class GQAPagedDecodeSm80:
         acc_S_mn = self.make_acc_tensor_mn_view(acc_S)
         tScS_mn = self.make_acc_tensor_mn_view(thr_mma.partition_C(cS))
 
-        tPsP = thr_mma.partition_A(sP)
-        tPrP = thr_mma.make_fragment_A(tPsP)
+        tOsP = thr_mma.partition_A(sP)
+        tOrP = thr_mma.make_fragment_A(tOsP)
         tOsVt = thr_mma.partition_B(sVt)
         tOrVt = thr_mma.make_fragment_B(tOsVt)
         acc_O = thr_mma.make_fragment_C(thr_mma.partition_C(gO))
@@ -279,8 +279,12 @@ class GQAPagedDecodeSm80:
         tSrQ_copy_view = thr_s2r_QP.retile(tSrQ)
         tSsK_copy_view = thr_s2r_K.partition_S(sK)
         tSrK_copy_view = thr_s2r_K.retile(tSrK)
-        tPsP_copy_view = thr_s2r_QP.partition_S(sP)
-        tPrP_copy_view = thr_s2r_QP.retile(tPrP)
+        rP = cute.make_fragment_like(acc_S, dtype)
+        tSrP_copy_view = thr_r2s_PO.retile(rP)
+        tSsP_copy_view = thr_r2s_PO.partition_D(sP)
+
+        tOsP_copy_view = thr_s2r_QP.partition_S(sP)
+        tOrP_copy_view = thr_s2r_QP.retile(tOrP)
         tOsVt_copy_view = thr_s2r_Vt.partition_S(sVt)
         tOrVt_copy_view = thr_s2r_Vt.retile(tOrVt)
 
@@ -338,24 +342,24 @@ class GQAPagedDecodeSm80:
                 tSsK_copy_view[None, None, 0],
                 tSrK_copy_view[None, None, 0],
             )
-            for k_tile in cutlass.range_constexpr(cute.size(tSsQ_copy_view.shape[2])):
-                next_k_tile = k_tile + 1
-                if next_k_tile < cute.size(tSsQ_copy_view.shape[2]):
+            for k_block in cutlass.range_constexpr(cute.size(tSsQ_copy_view.shape[2])):
+                next_k_block = k_block + 1
+                if next_k_block < cute.size(tSsQ_copy_view.shape[2]):
                     cute.copy(
                         tiled_s2r_QP,
-                        tSsQ_copy_view[None, None, next_k_tile],
-                        tSrQ_copy_view[None, None, next_k_tile],
+                        tSsQ_copy_view[None, None, next_k_block],
+                        tSrQ_copy_view[None, None, next_k_block],
                     )
                     cute.copy(
                         tiled_s2r_K,
-                        tSsK_copy_view[None, None, next_k_tile],
-                        tSrK_copy_view[None, None, next_k_tile],
+                        tSsK_copy_view[None, None, next_k_block],
+                        tSrK_copy_view[None, None, next_k_block],
                     )
                 cute.gemm(
                     tiled_mma,
                     acc_S,
-                    tSrQ[None, None, k_tile],
-                    tSrK[None, None, k_tile],
+                    tSrQ[None, None, k_block],
+                    tSrK[None, None, k_block],
                     acc_S,
                 )
 
@@ -364,7 +368,7 @@ class GQAPagedDecodeSm80:
                 for r in cutlass.range_constexpr(cute.size(tScS_mn.shape[0])):
                     for c in cutlass.range_constexpr(cute.size(tScS_mn.shape[1])):
                         if tScS_mn[r, c][1] > mKV_last_page_len[batch_idx] - 1:
-                            acc_S_mn[r, c] = -cutlass.Float32.inf
+                            acc_S_mn[r, c] = -cute.Float32.inf
 
             for r in cutlass.range_constexpr(cute.size(row_max)):
                 row = tScS_mn[r, 0][0]
@@ -378,7 +382,7 @@ class GQAPagedDecodeSm80:
             if n_block + 1 < num_kv_pages:
                 next_page_id = mKV_indices[kv_start + n_block + 1]
                 cute.copy(
-                    thr_g2s_QKV,
+                    tiled_g2s_QKV,
                     thr_g2s_QKV.partition_S(gK[None, None, next_page_id]),
                     tKsK,
                 )
@@ -406,45 +410,40 @@ class GQAPagedDecodeSm80:
                 row_sum[r] = p.reduce(cute.ReductionOp.ADD, row_sum[r] * row_scale, 0)
                 acc_O_mn[r, None] = acc_O_mn[r, None].load() * row_scale
 
-            rP = cute.make_fragment_like(acc_S, dtype)
             rP.store(acc_S.load().to(dtype))
-            cute.copy(
-                tiled_r2s_PO,
-                thr_r2s_PO.retile(rP),
-                thr_r2s_PO.partition_D(sP),
-            )
+            cute.copy(tiled_r2s_PO, tSrP_copy_view, tSsP_copy_view)
 
             cute.arch.cp_async_wait_group(1)
             cute.arch.sync_threads()
 
             cute.copy(
                 tiled_s2r_QP,
-                tPsP_copy_view[None, None, 0],
-                tPrP_copy_view[None, None, 0],
+                tOsP_copy_view[None, None, 0],
+                tOrP_copy_view[None, None, 0],
             )
             cute.copy(
                 tiled_s2r_Vt,
                 tOsVt_copy_view[None, None, 0],
                 tOrVt_copy_view[None, None, 0],
             )
-            for k_tile in cutlass.range_constexpr(cute.size(tOsVt_copy_view.shape[2])):
-                next_k_tile = k_tile + 1
-                if next_k_tile < cute.size(tOsVt_copy_view.shape[2]):
+            for k_block in cutlass.range_constexpr(cute.size(tOsVt_copy_view.shape[2])):
+                next_k_block = k_block + 1
+                if next_k_block < cute.size(tOsVt_copy_view.shape[2]):
                     cute.copy(
                         tiled_s2r_QP,
-                        tPsP_copy_view[None, None, next_k_tile],
-                        tPrP_copy_view[None, None, next_k_tile],
+                        tOsP_copy_view[None, None, next_k_block],
+                        tOrP_copy_view[None, None, next_k_block],
                     )
                     cute.copy(
                         tiled_s2r_Vt,
-                        tOsVt_copy_view[None, None, next_k_tile],
-                        tOrVt_copy_view[None, None, next_k_tile],
+                        tOsVt_copy_view[None, None, next_k_block],
+                        tOrVt_copy_view[None, None, next_k_block],
                     )
                 cute.gemm(
                     tiled_mma,
                     acc_O,
-                    tPrP[None, None, k_tile],
-                    tOrVt[None, None, k_tile],
+                    tOrP[None, None, k_block],
+                    tOrVt[None, None, k_block],
                     acc_O,
                 )
             cute.arch.sync_threads()
@@ -469,7 +468,7 @@ class GQAPagedDecodeSm80:
             acc_O_mn[r, None] = acc_O_mn[r, None].load() * inv_sum
             if row + m_block * self.m_block_size < group_size:
                 if lane_idx % 4 == 0:
-                    mLse[
+                    mLSE[
                         batch_idx, kv_head_idx * group_size + row + m_block * self.m_block_size
                     ] = row_max[r] * sm_scale_log2 + cute.math.log2(row_sum_cta, fastmath=True)
 
