@@ -2,7 +2,7 @@ import cutlass
 import cutlass.cute as cute
 
 
-class GemmSm80:
+class GEMMSm80:
     def __init__(
         self,
         m_block_size: int = 64,
@@ -242,5 +242,5 @@ def solve(
     K: cute.Int32,
     N: cute.Int32,
 ):
-    op = GemmSm80()
+    op = GEMMSm80()
     op(A, B, C)
