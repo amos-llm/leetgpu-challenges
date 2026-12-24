@@ -248,7 +248,6 @@ class GEMMSm90:
         self.k_block_size = k_block_size
         self.num_mma_warpgroups = num_mma_warpgroups
         self.num_dma_warpgroups = 1
-        assert num_stages >= 2
         self.num_stages = num_stages
 
     @cute.jit
@@ -488,24 +487,9 @@ class GEMMSm90:
             read_stage = 0
             read_phase = 0
 
-            cute.arch.mbarrier_wait(full_mbar + read_stage, read_phase)
-            tiled_mma.set(cute.nvgpu.warpgroup.Field.ACCUMULATE, False)
-            cute.nvgpu.warpgroup.fence()
-            for k_block in cutlass.range_constexpr(num_k_blocks):
-                cute.gemm(
-                    tiled_mma,
-                    acc,
-                    tCrA[None, None, k_block, read_stage],
-                    tCrB[None, None, k_block, read_stage],
-                    acc,
-                )
-                tiled_mma.set(cute.nvgpu.warpgroup.Field.ACCUMULATE, True)
-            cute.nvgpu.warpgroup.commit_group()
-            read_stage += 1
-
-            prev_stage = 0
-            for _ in range(1, num_k_tiles):
+            for k_tile in range(num_k_tiles):
                 cute.arch.mbarrier_wait(full_mbar + read_stage, read_phase)
+                tiled_mma.set(cute.nvgpu.warpgroup.Field.ACCUMULATE, k_tile > 0)
                 cute.nvgpu.warpgroup.fence()
                 for k_block in cutlass.range_constexpr(num_k_blocks):
                     cute.gemm(
@@ -515,20 +499,16 @@ class GEMMSm90:
                         tCrB[None, None, k_block, read_stage],
                         acc,
                     )
+                    tiled_mma.set(cute.nvgpu.warpgroup.Field.ACCUMULATE, True)
                 cute.nvgpu.warpgroup.commit_group()
-                cute.nvgpu.warpgroup.wait_group(1)
+                cute.nvgpu.warpgroup.wait_group(0)
                 with cute.arch.elect_one():
-                    cute.arch.mbarrier_arrive(empty_mbar + prev_stage)
+                    cute.arch.mbarrier_arrive(empty_mbar + read_stage)
 
-                prev_stage = read_stage
                 read_stage += 1
                 if read_stage == self.num_stages:
                     read_stage = 0
                     read_phase ^= 1
-
-            cute.nvgpu.warpgroup.wait_group(0)
-            with cute.arch.elect_one():
-                cute.arch.mbarrier_arrive(empty_mbar + prev_stage)
 
             tRS_rAcc = thr_r2s_C.retile(acc)
             tRS_rC = cute.make_rmem_tensor_like(tRS_rAcc, dtype)
