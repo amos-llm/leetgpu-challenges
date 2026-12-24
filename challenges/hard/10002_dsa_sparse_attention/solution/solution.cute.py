@@ -340,7 +340,7 @@ class DSASparseAttentionSm80:
         tOsO = thr_s2g_O.partition_S(sO)
         tOgO = thr_s2g_O.partition_D(gO)
 
-        row_max = cute.make_rmem_tensor((cute.size(acc_S_mn.shape[0]),), cute.Float32)
+        row_max = cute.make_rmem_tensor((cute.size(acc_S_mn, mode=[0]),), cute.Float32)
         row_max.fill(-cute.Float32.inf)
         row_sum = cute.make_rmem_tensor_like(row_max)
         row_sum.fill(0.0)
@@ -406,9 +406,9 @@ class DSASparseAttentionSm80:
                 tSsCKV_copy_view[None, None, 0],
                 tSrCKV_copy_view[None, None, 0],
             )
-            for k_block in cutlass.range_constexpr(cute.size(tSsQ_nope_copy_view.shape[2])):
+            for k_block in cutlass.range_constexpr(cute.size(tSsQ_nope_copy_view, mode=[2])):
                 next_k_block = k_block + 1
-                if next_k_block < cute.size(tSsQ_nope_copy_view.shape[2]):
+                if next_k_block < cute.size(tSsQ_nope_copy_view, mode=[2]):
                     cute.copy(
                         tiled_s2r_QP,
                         tSsQ_nope_copy_view[None, None, next_k_block],
@@ -437,9 +437,9 @@ class DSASparseAttentionSm80:
                 tSsKPE_copy_view[None, None, 0],
                 tSrKPE_copy_view[None, None, 0],
             )
-            for k_block in cutlass.range_constexpr(cute.size(tSsQ_pe_copy_view.shape[2])):
+            for k_block in cutlass.range_constexpr(cute.size(tSsQ_pe_copy_view, mode=[2])):
                 next_k_block = k_block + 1
-                if next_k_block < cute.size(tSsQ_pe_copy_view.shape[2]):
+                if next_k_block < cute.size(tSsQ_pe_copy_view, mode=[2]):
                     cute.copy(
                         tiled_s2r_QP,
                         tSsQ_pe_copy_view[None, None, next_k_block],
@@ -458,7 +458,7 @@ class DSASparseAttentionSm80:
                     acc_S,
                 )
 
-            for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
+            for r in cutlass.range_constexpr(cute.size(acc_S_mn, mode=[0])):
                 s = acc_S_mn[r, None].load()
                 row_max_cur = s.reduce(cute.ReductionOp.MAX, row_max[r], 0)
                 row_max_cur = self.threadquad_reduce_max(row_max_cur)
@@ -468,7 +468,7 @@ class DSASparseAttentionSm80:
 
             cute.arch.sync_threads()
 
-            for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
+            for r in cutlass.range_constexpr(cute.size(acc_S_mn, mode=[0])):
                 row = tScS_mn[r, 0][0]
                 row_max_cur = -cute.Float32.inf
                 for w in cutlass.range_constexpr(self.num_warps):
@@ -504,9 +504,9 @@ class DSASparseAttentionSm80:
                 tOsCKVt_copy_view[None, None, 0],
                 tOrCKVt_copy_view[None, None, 0],
             )
-            for k_block in cutlass.range_constexpr(cute.size(tOsP_copy_view.shape[2])):
+            for k_block in cutlass.range_constexpr(cute.size(tOsP_copy_view, mode=[2])):
                 next_k_block = k_block + 1
-                if next_k_block < cute.size(tOsP_copy_view.shape[2]):
+                if next_k_block < cute.size(tOsP_copy_view, mode=[2]):
                     cute.copy(
                         tiled_s2r_QP,
                         tOsP_copy_view[None, None, next_k_block],

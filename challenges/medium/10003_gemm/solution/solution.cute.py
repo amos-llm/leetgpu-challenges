@@ -199,7 +199,7 @@ class GEMMSm80:
 
             cute.arch.sync_threads()
 
-            num_k_blocks = cute.size(tCrA.shape[2])
+            num_k_blocks = cute.size(tCrA, mode=[2])
             for k_block in cutlass.range_constexpr(num_k_blocks):
                 cute.copy(
                     tiled_s2r_A,

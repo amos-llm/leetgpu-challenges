@@ -136,7 +136,7 @@ def attention_kernel(
     acc_O_mn = acc_O[0, None, None]
     acc_O.fill(0.0)
 
-    row_max = cute.make_rmem_tensor((cute.size(acc_S_mn.shape[0]),), cute.Float32)
+    row_max = cute.make_rmem_tensor((cute.size(acc_S_mn, mode=[0]),), cute.Float32)
     row_max.fill(-cute.Float32.inf)
     row_sum = cute.make_rmem_tensor_like(row_max)
     row_sum.fill(0.0)
@@ -175,9 +175,9 @@ def attention_kernel(
         acc_S.fill(0.0)
         cute.autovec_copy(tSsQ[None, None, 0], tSrQ[None, None, 0])
         cute.autovec_copy(tSsK[None, None, 0], tSrK[None, None, 0])
-        for k_block in cutlass.range_constexpr(cute.size(tSsQ.shape[2]), unroll_full=True):
+        for k_block in cutlass.range_constexpr(cute.size(tSsQ, mode=[2]), unroll_full=True):
             next_k_block = k_block + 1
-            if cutlass.const_expr(next_k_block < cute.size(tSsQ.shape[2])):
+            if cutlass.const_expr(next_k_block < cute.size(tSsQ, mode=[2])):
                 cute.autovec_copy(
                     tSsQ[None, None, next_k_block],
                     tSrQ[None, None, next_k_block],
@@ -209,8 +209,8 @@ def attention_kernel(
             )
         cute.arch.cp_async_commit_group()
 
-        for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
-            for c in cutlass.range_constexpr(cute.size(acc_S_mn.shape[1])):
+        for r in cutlass.range_constexpr(cute.size(acc_S_mn, mode=[0])):
+            for c in cutlass.range_constexpr(cute.size(acc_S_mn, mode=[1])):
                 if n_block * BN + tScS_mn[r, c][1] >= min(
                     seqlen_k, m_block * BM + tScS_mn[r, c][0] + 1
                 ):
@@ -242,9 +242,9 @@ def attention_kernel(
 
         cute.autovec_copy(tOsP[None, None, 0], tOrP[None, None, 0])
         cute.autovec_copy(tOsVt[None, None, 0], tOrVt[None, None, 0])
-        for k_block in cutlass.range_constexpr(cute.size(tOsP.shape[2]), unroll_full=True):
+        for k_block in cutlass.range_constexpr(cute.size(tOsP, mode=[2]), unroll_full=True):
             next_k_block = k_block + 1
-            if cutlass.const_expr(next_k_block < cute.size(tOsP.shape[2])):
+            if cutlass.const_expr(next_k_block < cute.size(tOsP, mode=[2])):
                 cute.autovec_copy(
                     tOsP[None, None, next_k_block],
                     tOrP[None, None, next_k_block],
@@ -262,7 +262,7 @@ def attention_kernel(
             )
     cute.arch.cp_async_wait_group(0)
 
-    for r in cutlass.range_constexpr(cute.size(row_sum.shape[0])):
+    for r in cutlass.range_constexpr(cute.size(row_sum)):
         acc_O_mn[r, None] = acc_O_mn[r, None].load() / row_sum[r]
 
     for i in cutlass.range_constexpr(cute.size(tOcO)):

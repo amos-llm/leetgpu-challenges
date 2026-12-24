@@ -121,7 +121,7 @@ def gate_up_silu_kernel(
     tXpX, tXpX_residue_k = make_copy_predicates(tXcX, mX.shape[0])
     tWpW, tWpW_residue_k = make_copy_predicates(tWcW, mG.shape[0])
 
-    num_k_tiles = cute.size(gX.shape[2])
+    num_k_tiles = cute.size(gX, mode=[2])
     num_k_blocks = cute.size(tOrX, mode=[2])
 
     cute.copy(

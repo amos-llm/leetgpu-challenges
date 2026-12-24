@@ -82,7 +82,7 @@ class MLARaggedPrefillSm80:
             ),
             cute.Boolean,
         )
-        for n in cutlass.range_constexpr(cute.size(tKcK.shape[1])):
+        for n in cutlass.range_constexpr(cute.size(tKcK, mode=[1])):
             tKpK[0, n, 0] = tKcK[0, n, 0, n_block][0] < seqlen_kv
             tVpV[0, n, 0] = tVcV[0, n, 0, n_block][0] < seqlen_kv
         return tKpK, tVpV
@@ -378,12 +378,12 @@ class MLARaggedPrefillSm80:
         tOgO = thr_s2g_O.partition_D(gO)
         tOcO = thr_s2g_O.partition_D(cO)
 
-        row_max = cute.make_rmem_tensor((cute.size(acc_S_mn.shape[0]),), cute.Float32)
+        row_max = cute.make_rmem_tensor((cute.size(acc_S_mn, mode=[0]),), cute.Float32)
         row_max.fill(-cute.Float32.inf)
         row_sum = cute.make_rmem_tensor_like(row_max)
         row_sum.fill(0.0)
 
-        for m in cutlass.range_constexpr(cute.size(tQsQ.shape[1])):
+        for m in cutlass.range_constexpr(cute.size(tQsQ, mode=[1])):
             if tQcQ[0, m, 0][0] < seqlen_q:
                 cute.copy(
                     tiled_g2s_QKV,
@@ -432,9 +432,9 @@ class MLARaggedPrefillSm80:
                 tSsK_copy_view[None, None, 0],
                 tSrK_copy_view[None, None, 0],
             )
-            for k_block in cutlass.range_constexpr(cute.size(tSsQ_copy_view.shape[2])):
+            for k_block in cutlass.range_constexpr(cute.size(tSsQ_copy_view, mode=[2])):
                 next_k_block = k_block + 1
-                if next_k_block < cute.size(tSsQ_copy_view.shape[2]):
+                if next_k_block < cute.size(tSsQ_copy_view, mode=[2]):
                     cute.copy(
                         tiled_s2r_Q,
                         tSsQ_copy_view[None, None, next_k_block],
@@ -463,15 +463,15 @@ class MLARaggedPrefillSm80:
             cute.arch.cp_async_commit_group()
 
             if q_block_start + prefix < (n_block + 1) * self.n_block_size - 1:
-                for r in cutlass.range_constexpr(cute.size(tScS_mn.shape[0])):
-                    for c in cutlass.range_constexpr(cute.size(tScS_mn.shape[1])):
+                for r in cutlass.range_constexpr(cute.size(tScS_mn, mode=[0])):
+                    for c in cutlass.range_constexpr(cute.size(tScS_mn, mode=[1])):
                         if (
                             n_block * self.n_block_size + tScS_mn[r, c][1]
                             > q_block_start + prefix + tScS_mn[r, c][0]
                         ):
                             acc_S_mn[r, c] = -cute.Float32.inf
 
-            for r in cutlass.range_constexpr(cute.size(acc_S_mn.shape[0])):
+            for r in cutlass.range_constexpr(cute.size(acc_S_mn, mode=[0])):
                 s = acc_S_mn[r, None].load()
                 row_max_cur = s.reduce(cute.ReductionOp.MAX, row_max[r], 0)
                 row_max_cur = self.threadquad_reduce_max(row_max_cur)
@@ -503,9 +503,9 @@ class MLARaggedPrefillSm80:
                 tOsVt_copy_view[None, None, 0],
                 tOrVt_copy_view[None, None, 0],
             )
-            for k_block in cutlass.range_constexpr(cute.size(tOsVt_copy_view.shape[2])):
+            for k_block in cutlass.range_constexpr(cute.size(tOsVt_copy_view, mode=[2])):
                 next_k_block = k_block + 1
-                if next_k_block < cute.size(tOsVt_copy_view.shape[2]):
+                if next_k_block < cute.size(tOsVt_copy_view, mode=[2]):
                     cute.copy(
                         tiled_s2r_Vt,
                         tOsVt_copy_view[None, None, next_k_block],
@@ -536,7 +536,7 @@ class MLARaggedPrefillSm80:
         cute.copy(tiled_r2s_O, tOrO_copy_view, tOsO_copy_view)
         cute.arch.sync_threads()
 
-        for m in cutlass.range_constexpr(cute.size(tOsO.shape[1])):
+        for m in cutlass.range_constexpr(cute.size(tOsO, mode=[1])):
             if tOcO[0, m, 0][0] < seqlen_q:
                 cute.copy(
                     tiled_s2g_O,

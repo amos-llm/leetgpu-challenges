@@ -296,14 +296,14 @@ class GQAPagedDecodeSm80:
         tOgO = thr_s2g_O.partition_D(gO)
 
         row_max = cute.make_rmem_tensor(
-            (cute.size(acc_S_mn.shape[0]),),
+            (cute.size(acc_S_mn, mode=[0]),),
             cute.Float32,
         )
         row_max.fill(-cute.Float32.inf)
         row_sum = cute.make_rmem_tensor_like(row_max)
         row_sum.fill(0.0)
 
-        for m in cutlass.range_constexpr(cute.size(tQsQ.shape[1])):
+        for m in cutlass.range_constexpr(cute.size(tQsQ, mode=[1])):
             if tQOcQO[0, m, 0][0] < group_size:
                 cute.copy(
                     tiled_g2s_QKV,
@@ -342,9 +342,9 @@ class GQAPagedDecodeSm80:
                 tSsK_copy_view[None, None, 0],
                 tSrK_copy_view[None, None, 0],
             )
-            for k_block in cutlass.range_constexpr(cute.size(tSsQ_copy_view.shape[2])):
+            for k_block in cutlass.range_constexpr(cute.size(tSsQ_copy_view, mode=[2])):
                 next_k_block = k_block + 1
-                if next_k_block < cute.size(tSsQ_copy_view.shape[2]):
+                if next_k_block < cute.size(tSsQ_copy_view, mode=[2]):
                     cute.copy(
                         tiled_s2r_QP,
                         tSsQ_copy_view[None, None, next_k_block],
@@ -365,8 +365,8 @@ class GQAPagedDecodeSm80:
 
             cute.arch.sync_threads()
             if n_block == num_kv_pages - 1:
-                for r in cutlass.range_constexpr(cute.size(tScS_mn.shape[0])):
-                    for c in cutlass.range_constexpr(cute.size(tScS_mn.shape[1])):
+                for r in cutlass.range_constexpr(cute.size(tScS_mn, mode=[0])):
+                    for c in cutlass.range_constexpr(cute.size(tScS_mn, mode=[1])):
                         if tScS_mn[r, c][1] > mKV_last_page_len[batch_idx] - 1:
                             acc_S_mn[r, c] = -cute.Float32.inf
 
@@ -426,9 +426,9 @@ class GQAPagedDecodeSm80:
                 tOsVt_copy_view[None, None, 0],
                 tOrVt_copy_view[None, None, 0],
             )
-            for k_block in cutlass.range_constexpr(cute.size(tOsVt_copy_view.shape[2])):
+            for k_block in cutlass.range_constexpr(cute.size(tOsVt_copy_view, mode=[2])):
                 next_k_block = k_block + 1
-                if next_k_block < cute.size(tOsVt_copy_view.shape[2]):
+                if next_k_block < cute.size(tOsVt_copy_view, mode=[2]):
                     cute.copy(
                         tiled_s2r_QP,
                         tOsP_copy_view[None, None, next_k_block],
