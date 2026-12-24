@@ -407,7 +407,7 @@ class GEMMSm90:
             cute.slice_(sB_layout, (None, None, 0)),
         )
 
-        if warpgroup_idx == self.num_mma_warpgroups and warp_idx_in_wg == 0:
+        if warp_idx == 0:
             with cute.arch.elect_one():
                 cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_A)
                 cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_B)
