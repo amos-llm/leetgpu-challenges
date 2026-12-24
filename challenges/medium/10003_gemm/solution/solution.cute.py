@@ -1,5 +1,7 @@
 import cutlass
 import cutlass.cute as cute
+from cutlass.base_dsl import BaseDSL
+from cutlass.cute.arch import Arch
 
 
 class GEMMSm80:
@@ -232,6 +234,328 @@ class GEMMSm80:
                 tCgC[i] = mC.element_type(tCrC[i])
 
 
+class GEMMSm90:
+    def __init__(
+        self,
+        m_block_size: int = 128,
+        n_block_size: int = 128,
+        k_block_size: int = 64,
+        num_mma_warpgroups: int = 2,
+        num_stages: int = 4,
+    ):
+        self.m_block_size = m_block_size
+        self.n_block_size = n_block_size
+        self.k_block_size = k_block_size
+        self.num_mma_warpgroups = num_mma_warpgroups
+        self.num_dma_warpgroups = 1
+        assert num_stages >= 2
+        self.num_stages = num_stages
+
+    @cute.jit
+    def __call__(self, mA: cute.Tensor, mB: cute.Tensor, mC: cute.Tensor):
+        dtype = mA.element_type
+        M = mA.shape[0]
+        N = mB.shape[0]
+
+        smem_atom = cute.nvgpu.warpgroup.make_smem_layout_atom(
+            cute.nvgpu.warpgroup.SmemLayoutAtomKind.K_SW128, dtype
+        )
+        sA_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.m_block_size, self.k_block_size, self.num_stages),
+            order=(0, 1, 2),
+        )
+        sB_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.n_block_size, self.k_block_size, self.num_stages),
+            order=(0, 1, 2),
+        )
+        sC_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.m_block_size, self.n_block_size),
+            order=(0, 1),
+        )
+        tma_atom_A, tma_tensor_A = cute.nvgpu.cpasync.make_tiled_tma_atom(
+            cute.nvgpu.cpasync.CopyBulkTensorTileG2SOp(),
+            mA,
+            cute.slice_(sA_layout, (None, None, 0)),
+            (self.m_block_size, self.k_block_size),
+        )
+        tma_atom_B, tma_tensor_B = cute.nvgpu.cpasync.make_tiled_tma_atom(
+            cute.nvgpu.cpasync.CopyBulkTensorTileG2SOp(),
+            mB,
+            cute.slice_(sB_layout, (None, None, 0)),
+            (self.n_block_size, self.k_block_size),
+        )
+        tma_atom_C, tma_tensor_C = cute.nvgpu.cpasync.make_tiled_tma_atom(
+            cute.nvgpu.cpasync.CopyBulkTensorTileS2GOp(),
+            mC,
+            sC_layout,
+            (self.m_block_size, self.n_block_size),
+        )
+        tiled_mma = cute.make_tiled_mma(
+            cute.make_mma_atom(
+                cute.nvgpu.warpgroup.MmaF16BF16Op(
+                    dtype,
+                    cute.Float32,
+                    (64, self.n_block_size, 16),
+                    cute.nvgpu.warpgroup.OperandSource.SMEM,
+                    cute.nvgpu.OperandMajorMode.K,
+                    cute.nvgpu.OperandMajorMode.K,
+                ),
+            ),
+            (self.num_mma_warpgroups, 1, 1),
+        )
+        tiled_r2s_C = cute.make_tiled_copy_C(
+            cute.make_copy_atom(
+                cute.nvgpu.warp.StMatrix8x8x16bOp(transpose=False, num_matrices=4),
+                dtype,
+            ),
+            tiled_mma,
+        )
+
+        self.kernel(
+            tma_atom_A,
+            tma_tensor_A,
+            tma_atom_B,
+            tma_tensor_B,
+            tma_atom_C,
+            tma_tensor_C,
+            sA_layout,
+            sB_layout,
+            sC_layout,
+            tiled_mma,
+            tiled_r2s_C,
+        ).launch(
+            grid=[
+                cute.ceil_div(M, self.m_block_size),
+                cute.ceil_div(N, self.n_block_size),
+                1,
+            ],
+            block=[
+                (self.num_mma_warpgroups + self.num_dma_warpgroups)
+                * cute.arch.THREADS_PER_WARPGROUP,
+                1,
+                1,
+            ],
+        )
+
+    @cute.kernel
+    def kernel(
+        self,
+        tma_atom_A: cute.CopyAtom,
+        tma_tensor_A: cute.Tensor,
+        tma_atom_B: cute.CopyAtom,
+        tma_tensor_B: cute.Tensor,
+        tma_atom_C: cute.CopyAtom,
+        tma_tensor_C: cute.Tensor,
+        sA_layout: cute.ComposedLayout,
+        sB_layout: cute.ComposedLayout,
+        sC_layout: cute.ComposedLayout,
+        tiled_mma: cute.TiledMma,
+        tiled_r2s_C: cute.TiledCopy,
+    ):
+        tidx, _, _ = cute.arch.thread_idx()
+        bidx, bidy, _ = cute.arch.block_idx()
+        warp_idx = cute.arch.make_warp_uniform(cute.arch.warp_idx())
+        warpgroup_idx = cute.arch.make_warp_uniform(warp_idx // cute.arch.WARPS_PER_WARPGROUP)
+        warp_idx_in_wg = cute.arch.make_warp_uniform(warp_idx % cute.arch.WARPS_PER_WARPGROUP)
+
+        dtype = tma_atom_A.value_type
+
+        smem = cutlass.utils.SmemAllocator()
+        full_mbar = smem.allocate_array(cute.Int64, self.num_stages)
+        empty_mbar = smem.allocate_array(cute.Int64, self.num_stages)
+        sA = smem.allocate_tensor(
+            dtype,
+            sA_layout.outer,
+            byte_alignment=1024,
+            swizzle=sA_layout.inner,
+        )
+        sB = smem.allocate_tensor(
+            dtype,
+            sB_layout.outer,
+            byte_alignment=1024,
+            swizzle=sB_layout.inner,
+        )
+        sC = smem.allocate_tensor(
+            dtype,
+            sC_layout.outer,
+            byte_alignment=1024,
+            swizzle=sC_layout.inner,
+        )
+
+        gA = cute.local_tile(
+            tma_tensor_A,
+            (self.m_block_size, self.k_block_size),
+            (bidx, None),
+        )
+        gB = cute.local_tile(
+            tma_tensor_B,
+            (self.n_block_size, self.k_block_size),
+            (bidy, None),
+        )
+        gC = cute.local_tile(
+            tma_tensor_C,
+            (self.m_block_size, self.n_block_size),
+            (bidx, bidy),
+        )
+        tma_copy_bytes = cute.size_in_bytes(
+            dtype,
+            cute.slice_(sA_layout, (None, None, 0)),
+        ) + cute.size_in_bytes(
+            dtype,
+            cute.slice_(sB_layout, (None, None, 0)),
+        )
+
+        if warpgroup_idx == self.num_mma_warpgroups and warp_idx_in_wg == 0:
+            with cute.arch.elect_one():
+                cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_A)
+                cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_B)
+                cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_C)
+                for s in cutlass.range_constexpr(self.num_stages):
+                    cute.arch.mbarrier_init(full_mbar + s, 1)
+                    cute.arch.mbarrier_init(
+                        empty_mbar + s,
+                        self.num_mma_warpgroups * cute.arch.WARPS_PER_WARPGROUP,
+                    )
+        cute.arch.mbarrier_init_fence()
+        cute.arch.sync_threads()
+
+        if warpgroup_idx == self.num_mma_warpgroups:
+            cute.arch.setmaxregister_decrease(40)
+
+            if warp_idx_in_wg == 0:
+                tAsA, tAgA = cute.nvgpu.cpasync.tma_partition(
+                    tma_atom_A,
+                    0,
+                    cute.make_layout(1),
+                    cute.group_modes(sA, 0, 2),
+                    cute.group_modes(gA, 0, 2),
+                )
+                tBsB, tBgB = cute.nvgpu.cpasync.tma_partition(
+                    tma_atom_B,
+                    0,
+                    cute.make_layout(1),
+                    cute.group_modes(sB, 0, 2),
+                    cute.group_modes(gB, 0, 2),
+                )
+
+                write_stage = 0
+                write_phase = 1
+                num_k_tiles = cute.size(gA, mode=[2])
+                for k_tile in range(num_k_tiles):
+                    cute.arch.mbarrier_wait(empty_mbar + write_stage, write_phase)
+
+                    with cute.arch.elect_one():
+                        cute.arch.mbarrier_arrive_and_expect_tx(
+                            full_mbar + write_stage,
+                            tma_copy_bytes,
+                        )
+
+                    cute.copy(
+                        tma_atom_A,
+                        tAgA[None, k_tile],
+                        tAsA[None, write_stage],
+                        tma_bar_ptr=full_mbar + write_stage,
+                    )
+                    cute.copy(
+                        tma_atom_B,
+                        tBgB[None, k_tile],
+                        tBsB[None, write_stage],
+                        tma_bar_ptr=full_mbar + write_stage,
+                    )
+
+                    write_stage += 1
+                    if write_stage == self.num_stages:
+                        write_stage = 0
+                        write_phase ^= 1
+        else:
+            cute.arch.setmaxregister_increase(232)
+
+            thr_mma = tiled_mma.get_slice(tidx)
+            thr_r2s_C = tiled_r2s_C.get_slice(tidx)
+
+            tCsA = thr_mma.partition_A(sA)
+            tCrA = thr_mma.make_fragment_A(tCsA)
+            tCsB = thr_mma.partition_B(sB)
+            tCrB = thr_mma.make_fragment_B(tCsB)
+            acc_shape = tiled_mma.partition_shape_C((self.m_block_size, self.n_block_size))
+            acc = cute.make_rmem_tensor(acc_shape, cute.Float32)
+
+            num_k_tiles = cute.size(gA, mode=[2])
+            num_k_blocks = cute.size(tCrA, mode=[2])
+            read_stage = 0
+            read_phase = 0
+
+            cute.arch.mbarrier_wait(full_mbar + read_stage, read_phase)
+            tiled_mma.set(cute.nvgpu.warpgroup.Field.ACCUMULATE, False)
+            cute.nvgpu.warpgroup.fence()
+            for k_block in cutlass.range_constexpr(num_k_blocks):
+                cute.gemm(
+                    tiled_mma,
+                    acc,
+                    tCrA[None, None, k_block, read_stage],
+                    tCrB[None, None, k_block, read_stage],
+                    acc,
+                )
+                tiled_mma.set(cute.nvgpu.warpgroup.Field.ACCUMULATE, True)
+            cute.nvgpu.warpgroup.commit_group()
+            read_stage += 1
+
+            prev_stage = 0
+            for _ in range(1, num_k_tiles):
+                cute.arch.mbarrier_wait(full_mbar + read_stage, read_phase)
+                cute.nvgpu.warpgroup.fence()
+                for k_block in cutlass.range_constexpr(num_k_blocks):
+                    cute.gemm(
+                        tiled_mma,
+                        acc,
+                        tCrA[None, None, k_block, read_stage],
+                        tCrB[None, None, k_block, read_stage],
+                        acc,
+                    )
+                cute.nvgpu.warpgroup.commit_group()
+                cute.nvgpu.warpgroup.wait_group(1)
+                with cute.arch.elect_one():
+                    cute.arch.mbarrier_arrive(empty_mbar + prev_stage)
+
+                prev_stage = read_stage
+                read_stage += 1
+                if read_stage == self.num_stages:
+                    read_stage = 0
+                    read_phase ^= 1
+
+            cute.nvgpu.warpgroup.wait_group(0)
+            with cute.arch.elect_one():
+                cute.arch.mbarrier_arrive(empty_mbar + prev_stage)
+
+            tRS_rAcc = thr_r2s_C.retile(acc)
+            tRS_rC = cute.make_rmem_tensor_like(tRS_rAcc, dtype)
+            tRS_sC = thr_r2s_C.partition_D(sC)
+
+            tRS_rC.store(tRS_rAcc.load().to(dtype))
+            cute.copy(tiled_r2s_C, tRS_rC, tRS_sC)
+
+            cute.arch.fence_view_async_shared()
+            cute.arch.barrier(
+                barrier_id=1,
+                number_of_threads=self.num_mma_warpgroups * cute.arch.THREADS_PER_WARPGROUP,
+            )
+
+            if warp_idx == 0:
+                bSG_sC, bSG_gC = cute.nvgpu.cpasync.tma_partition(
+                    tma_atom_C,
+                    0,
+                    cute.make_layout(1),
+                    cute.group_modes(sC, 0, 2),
+                    cute.group_modes(gC, 0, 2),
+                )
+                cute.copy(tma_atom_C, bSG_sC, bSG_gC)
+                cute.arch.cp_async_bulk_commit_group()
+                cute.arch.cp_async_bulk_wait_group(0)
+
+
 # A, B, C are tensors on the GPU
 @cute.jit
 def solve(
@@ -242,5 +566,13 @@ def solve(
     K: cute.Int32,
     N: cute.Int32,
 ):
-    op = GEMMSm80()
-    op(A, B, C)
+    arch = BaseDSL._get_dsl().get_arch_enum()
+    if cutlass.const_expr(arch == Arch.sm_90a):
+        A = cute.make_tensor(A.iterator, cute.make_layout((M, K), stride=(K, 1)))
+        B = cute.make_tensor(B.iterator, cute.make_layout((N, K), stride=(K, 1)))
+        C = cute.make_tensor(C.iterator, cute.make_layout((M, N), stride=(N, 1)))
+        op = GEMMSm90()
+        op(A, B, C)
+    else:
+        op = GEMMSm80()
+        op(A, B, C)
