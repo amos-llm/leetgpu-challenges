@@ -217,8 +217,8 @@ class GQARaggedPrefillSm80:
     ):
         tidx, _, _ = cute.arch.thread_idx()
         lane_idx = cute.arch.lane_idx()
-        m_block, batch_idx, q_head_idx = cute.arch.block_idx()
-        kv_head_idx = q_head_idx // (mQ.shape[1] // mK.shape[1])
+        m_block, batch_idx, qo_head_idx = cute.arch.block_idx()
+        kv_head_idx = qo_head_idx // (mQ.shape[1] // mK.shape[1])
 
         qo_start = mQO_indptr[batch_idx]
         seqlen_q = mQO_indptr[batch_idx + 1] - qo_start
@@ -238,7 +238,7 @@ class GQARaggedPrefillSm80:
         sVt = cute.make_tensor(sV.iterator, cute.select(sV.layout, mode=[1, 0]))
         sO = sQ
 
-        mQ = cute.domain_offset((qo_start, q_head_idx, 0), mQ)
+        mQ = cute.domain_offset((qo_start, qo_head_idx, 0), mQ)
         mQ = cute.make_tensor(
             mQ.iterator.align(16),
             cute.make_layout(
@@ -262,7 +262,7 @@ class GQARaggedPrefillSm80:
                 stride=(mV.stride[0], mV.stride[2]),
             ),
         )
-        mO = cute.domain_offset((qo_start, q_head_idx, 0), mO)
+        mO = cute.domain_offset((qo_start, qo_head_idx, 0), mO)
         mO = cute.make_tensor(
             mO.iterator.align(16),
             cute.make_layout(
@@ -490,7 +490,7 @@ class GQARaggedPrefillSm80:
             if lane_idx % 4 == 0:
                 query_pos = q_block_start + tScS_mn[r, 0][0]
                 if query_pos < seqlen_q:
-                    mLSE[qo_start + query_pos, q_head_idx] = row_max[r] * sm_scale_log2 + (
+                    mLSE[qo_start + query_pos, qo_head_idx] = row_max[r] * sm_scale_log2 + (
                         cute.math.log2(row_sum_new, fastmath=True)
                     )
 

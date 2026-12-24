@@ -234,7 +234,7 @@ class MLARaggedPrefillSm80:
     ):
         tidx, _, _ = cute.arch.thread_idx()
         lane_idx = cute.arch.lane_idx()
-        m_block, batch_idx, q_head_idx = cute.arch.block_idx()
+        m_block, batch_idx, qo_head_idx = cute.arch.block_idx()
 
         dtype = mQ.element_type
         head_dim_qk = mQ.shape[2]
@@ -242,7 +242,7 @@ class MLARaggedPrefillSm80:
         num_qo_heads = mQ.shape[1]
         num_kv_heads = mK.shape[1]
         group_size = num_qo_heads // num_kv_heads
-        kv_head_idx = q_head_idx // group_size
+        kv_head_idx = qo_head_idx // group_size
 
         qo_start = mQO_indptr[batch_idx]
         qo_end = mQO_indptr[batch_idx + 1]
@@ -268,7 +268,7 @@ class MLARaggedPrefillSm80:
             ),
         )
 
-        mQ = cute.domain_offset((qo_start, q_head_idx, 0), mQ)
+        mQ = cute.domain_offset((qo_start, qo_head_idx, 0), mQ)
         mQ = cute.make_tensor(
             mQ.iterator.align(16),
             cute.make_layout(
@@ -292,7 +292,7 @@ class MLARaggedPrefillSm80:
                 stride=(mV.stride[0], mV.stride[2]),
             ),
         )
-        mO = cute.domain_offset((qo_start, q_head_idx, 0), mO)
+        mO = cute.domain_offset((qo_start, qo_head_idx, 0), mO)
         mO = cute.make_tensor(
             mO.iterator.align(16),
             cute.make_layout(
@@ -528,7 +528,7 @@ class MLARaggedPrefillSm80:
             if lane_idx % 4 == 0:
                 q_offset = q_block_start + tScS_mn[r, 0][0]
                 if q_offset < seqlen_q:
-                    mLSE[qo_start + q_offset, q_head_idx] = (
+                    mLSE[qo_start + q_offset, qo_head_idx] = (
                         cute.math.log2(row_sum_new, fastmath=True) + row_max[r] * sm_scale_log2
                     )
 
