@@ -384,6 +384,20 @@ class GEMMSm90:
             swizzle=sC_layout.inner,
         )
 
+        if warp_idx == 0:
+            with cute.arch.elect_one():
+                cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_A)
+                cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_B)
+                cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_C)
+                for s in cutlass.range_constexpr(self.num_stages):
+                    cute.arch.mbarrier_init(full_mbar + s, 1)
+                    cute.arch.mbarrier_init(
+                        empty_mbar + s,
+                        self.num_mma_warpgroups * cute.arch.WARPS_PER_WARPGROUP,
+                    )
+        cute.arch.mbarrier_init_fence()
+        cute.arch.sync_threads()
+
         gA = cute.local_tile(
             tma_tensor_A,
             (self.m_block_size, self.k_block_size),
@@ -399,28 +413,6 @@ class GEMMSm90:
             (self.m_block_size, self.n_block_size),
             (bidx, bidy),
         )
-        tma_copy_bytes = cute.size_in_bytes(
-            dtype,
-            cute.slice_(sA_layout, (None, None, 0)),
-        ) + cute.size_in_bytes(
-            dtype,
-            cute.slice_(sB_layout, (None, None, 0)),
-        )
-
-        if warp_idx == 0:
-            with cute.arch.elect_one():
-                cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_A)
-                cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_B)
-                cute.nvgpu.cpasync.prefetch_descriptor(tma_atom_C)
-                for s in cutlass.range_constexpr(self.num_stages):
-                    cute.arch.mbarrier_init(full_mbar + s, 1)
-                    cute.arch.mbarrier_init(
-                        empty_mbar + s,
-                        self.num_mma_warpgroups * cute.arch.WARPS_PER_WARPGROUP,
-                    )
-        cute.arch.mbarrier_init_fence()
-        cute.arch.sync_threads()
-
         if warpgroup_idx == self.num_mma_warpgroups:
             cute.arch.setmaxregister_decrease(40)
 
@@ -438,6 +430,14 @@ class GEMMSm90:
                     cute.make_layout(1),
                     cute.group_modes(sB, 0, 2),
                     cute.group_modes(gB, 0, 2),
+                )
+
+                tma_copy_bytes = cute.size_in_bytes(
+                    dtype,
+                    cute.slice_(sA_layout, (None, None, 0)),
+                ) + cute.size_in_bytes(
+                    dtype,
+                    cute.slice_(sB_layout, (None, None, 0)),
                 )
 
                 write_stage = 0
