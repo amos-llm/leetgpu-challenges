@@ -238,10 +238,10 @@ class GEMMSm90:
     def __init__(
         self,
         m_block_size: int = 128,
-        n_block_size: int = 128,
+        n_block_size: int = 256,
         k_block_size: int = 64,
         num_mma_warpgroups: int = 2,
-        num_stages: int = 4,
+        num_stages: int = 3,
     ):
         self.m_block_size = m_block_size
         self.n_block_size = n_block_size
