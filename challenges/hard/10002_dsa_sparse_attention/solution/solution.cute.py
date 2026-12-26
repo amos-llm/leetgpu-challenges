@@ -65,14 +65,29 @@ class DSASparseAttentionSm80:
         head_dim_kpe = mQ_pe.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
 
-        sQ_nope_layout = cute.make_layout(
-            (self.m_block_size, head_dim_ckv), stride=(head_dim_ckv, 1)
+        smem_atom = cute.make_composed_layout(
+            cute.make_swizzle(3, 4, 3),
+            0,
+            cute.make_layout((8, 64), stride=(64, 1)),
         )
-        sQ_pe_layout = cute.make_layout((self.m_block_size, head_dim_kpe), stride=(head_dim_kpe, 1))
-        sCKV_layout = cute.make_layout((self.n_block_size, head_dim_ckv), stride=(head_dim_ckv, 1))
-        sKPE_layout = cute.make_layout((self.n_block_size, head_dim_kpe), stride=(head_dim_kpe, 1))
-        sP_layout = cute.make_layout(
-            (self.m_block_size, self.n_block_size), stride=(self.n_block_size, 1)
+        sQ_nope_layout = cute.tile_to_shape(
+            smem_atom, (self.m_block_size, head_dim_ckv), order=(0, 1)
+        )
+        sQ_pe_layout = cute.tile_to_shape(
+            smem_atom, (self.m_block_size, head_dim_kpe), order=(0, 1)
+        )
+        sCKV_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.n_block_size, head_dim_ckv),
+            order=(0, 1),
+        )
+        sKPE_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.n_block_size, head_dim_kpe),
+            order=(0, 1),
+        )
+        sP_layout = cute.tile_to_shape(
+            smem_atom, (self.m_block_size, self.n_block_size), order=(0, 1)
         )
         sRed_layout = cute.make_layout(
             (self.m_block_size, self.num_warps), stride=(self.num_warps, 1)
@@ -198,11 +213,11 @@ class DSASparseAttentionSm80:
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_ckv], bf16
         mLSE: cute.Tensor,  # [num_tokens, num_qo_heads], fp32
-        sQ_nope_layout: cute.Layout,
-        sQ_pe_layout: cute.Layout,
-        sCKV_layout: cute.Layout,
-        sKPE_layout: cute.Layout,
-        sP_layout: cute.Layout,
+        sQ_nope_layout: cute.ComposedLayout,
+        sQ_pe_layout: cute.ComposedLayout,
+        sCKV_layout: cute.ComposedLayout,
+        sKPE_layout: cute.ComposedLayout,
+        sP_layout: cute.ComposedLayout,
         sRed_layout: cute.Layout,
         tiled_g2s_Q_nope: cute.TiledCopy,
         tiled_g2s_Q_pe: cute.TiledCopy,
@@ -231,16 +246,41 @@ class DSASparseAttentionSm80:
         head_dim_kpe = mQ_pe.shape[2]
 
         smem = cutlass.utils.SmemAllocator()
-        sQ_nope = smem.allocate_tensor(dtype, sQ_nope_layout, byte_alignment=16)
-        sQ_pe = smem.allocate_tensor(dtype, sQ_pe_layout, byte_alignment=16)
-        sCKV = smem.allocate_tensor(dtype, sCKV_layout, byte_alignment=16)
-        sKPE = smem.allocate_tensor(dtype, sKPE_layout, byte_alignment=16)
-        sP = smem.allocate_tensor(dtype, sP_layout, byte_alignment=16)
+        sQ_nope = smem.allocate_tensor(
+            dtype,
+            sQ_nope_layout.outer,
+            byte_alignment=1024,
+            swizzle=sQ_nope_layout.inner,
+        )
+        sQ_pe = smem.allocate_tensor(
+            dtype,
+            sQ_pe_layout.outer,
+            byte_alignment=1024,
+            swizzle=sQ_pe_layout.inner,
+        )
+        sCKV = smem.allocate_tensor(
+            dtype,
+            sCKV_layout.outer,
+            byte_alignment=1024,
+            swizzle=sCKV_layout.inner,
+        )
+        sKPE = smem.allocate_tensor(
+            dtype,
+            sKPE_layout.outer,
+            byte_alignment=1024,
+            swizzle=sKPE_layout.inner,
+        )
+        sP = smem.allocate_tensor(
+            dtype,
+            sP_layout.outer,
+            byte_alignment=1024,
+            swizzle=sP_layout.inner,
+        )
         sRed = smem.allocate_tensor(cute.Float32, sRed_layout, byte_alignment=16)
         sO = sQ_nope
         sCKVt = cute.make_tensor(
             sCKV.iterator,
-            cute.make_layout((head_dim_ckv, self.n_block_size), stride=(1, head_dim_ckv)),
+            cute.select(sCKV.layout, mode=[1, 0]),
         )
 
         mQ_nope = cute.domain_offset((token_idx, 0, 0), mQ_nope)
@@ -359,10 +399,7 @@ class DSASparseAttentionSm80:
                     cute.domain_offset((slot, 0), mCKV_cache).iterator.align(16),
                     cute.make_layout((1, head_dim_ckv)),
                 )
-                sCKV_cur = cute.make_tensor(
-                    cute.domain_offset((n, 0), sCKV).iterator.align(16),
-                    cute.make_layout((1, head_dim_ckv)),
-                )
+                sCKV_cur = cute.local_tile(sCKV, (1, head_dim_ckv), (n, 0))
                 tCKVpCKV = cute.make_rmem_tensor(cute.make_layout((1,)), cute.Boolean)
                 tCKVpCKV.fill(slot >= 0)
                 cute.copy(
@@ -379,10 +416,7 @@ class DSASparseAttentionSm80:
                     cute.domain_offset((slot, 0), mKPE_cache).iterator.align(16),
                     cute.make_layout((1, head_dim_kpe)),
                 )
-                sKPE_cur = cute.make_tensor(
-                    cute.domain_offset((n, 0), sKPE).iterator.align(16),
-                    cute.make_layout((1, head_dim_kpe)),
-                )
+                sKPE_cur = cute.local_tile(sKPE, (1, head_dim_kpe), (n, 0))
                 tKPEpKPE = cute.make_rmem_tensor(cute.make_layout((1,)), cute.Boolean)
                 tKPEpKPE.fill(slot >= 0)
                 cute.copy(

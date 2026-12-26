@@ -8,13 +8,15 @@ class MLAPagedDecodeSm80:
     def __init__(
         self,
         m_block_size: int = 16,
-        n_block_size: int = 64,
+        n_block_size: int = 32,
         num_threads: int = 128,
+        num_stages: int = 2,
     ):
         self.m_block_size = m_block_size
         self.n_block_size = n_block_size
         self.num_threads = num_threads
         self.num_warps = num_threads // 32
+        self.num_stages = num_stages
 
     @staticmethod
     @cute.jit
@@ -67,14 +69,34 @@ class MLAPagedDecodeSm80:
         head_dim_kpe = mQ_pe.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
 
-        sQ_nope_layout = cute.make_layout(
-            (self.m_block_size, head_dim_ckv), stride=(head_dim_ckv, 1)
+        smem_atom = cute.make_composed_layout(
+            cute.make_swizzle(3, 4, 3),
+            0,
+            cute.make_layout((8, 64), stride=(64, 1)),
         )
-        sQ_pe_layout = cute.make_layout((self.m_block_size, head_dim_kpe), stride=(head_dim_kpe, 1))
-        sCKV_layout = cute.make_layout((self.n_block_size, head_dim_ckv), stride=(head_dim_ckv, 1))
-        sKPE_layout = cute.make_layout((self.n_block_size, head_dim_kpe), stride=(head_dim_kpe, 1))
-        sP_layout = cute.make_layout(
-            (self.m_block_size, self.n_block_size), stride=(self.n_block_size, 1)
+        smem_atom_p = cute.make_composed_layout(
+            cute.make_swizzle(2, 4, 3),
+            0,
+            cute.make_layout((8, 32), stride=(32, 1)),
+        )
+        sQ_nope_layout = cute.tile_to_shape(
+            smem_atom, (self.m_block_size, head_dim_ckv), order=(0, 1)
+        )
+        sQ_pe_layout = cute.tile_to_shape(
+            smem_atom, (self.m_block_size, head_dim_kpe), order=(0, 1)
+        )
+        sCKV_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.n_block_size, head_dim_ckv, self.num_stages),
+            order=(0, 1, 2),
+        )
+        sKPE_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.n_block_size, head_dim_kpe, self.num_stages),
+            order=(0, 1, 2),
+        )
+        sP_layout = cute.tile_to_shape(
+            smem_atom_p, (self.m_block_size, self.n_block_size), order=(0, 1)
         )
         sRed_layout = cute.make_layout(
             (self.m_block_size, self.num_warps), stride=(self.num_warps, 1)
@@ -108,7 +130,7 @@ class MLAPagedDecodeSm80:
                 )
             ),
             (1, self.num_warps, 1),
-            permutation_mnk=(16, 64, 16),
+            permutation_mnk=(16, 32, 16),
         )
 
         tiled_s2r_QP = cute.make_tiled_copy_A(
@@ -116,11 +138,11 @@ class MLAPagedDecodeSm80:
             tiled_mma,
         )
         tiled_s2r_K = cute.make_tiled_copy_B(
-            cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(False, 4), dtype),
+            cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(False, 2), dtype),
             tiled_mma,
         )
         tiled_s2r_CKVt = cute.make_tiled_copy_B(
-            cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(True, 4), dtype),
+            cute.make_copy_atom(cute.nvgpu.warp.LdMatrix8x8x16bOp(True, 2), dtype),
             tiled_mma,
         )
         tiled_r2s_PO = cute.make_tiled_copy_C(
@@ -184,11 +206,11 @@ class MLAPagedDecodeSm80:
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
         mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
-        sQ_nope_layout: cute.Layout,
-        sQ_pe_layout: cute.Layout,
-        sCKV_layout: cute.Layout,
-        sKPE_layout: cute.Layout,
-        sP_layout: cute.Layout,
+        sQ_nope_layout: cute.ComposedLayout,
+        sQ_pe_layout: cute.ComposedLayout,
+        sCKV_layout: cute.ComposedLayout,
+        sKPE_layout: cute.ComposedLayout,
+        sP_layout: cute.ComposedLayout,
         sRed_layout: cute.Layout,
         tiled_g2s_QCKV: cute.TiledCopy,
         tiled_g2s_QKPE: cute.TiledCopy,
@@ -207,6 +229,10 @@ class MLAPagedDecodeSm80:
         kv_start = mKV_indptr[batch_idx]
         kv_end = mKV_indptr[batch_idx + 1]
         num_kv_pages = kv_end - kv_start
+        page_size = mCKV_cache.shape[1]
+        seqlen_kv = (num_kv_pages - 1) * page_size + mKV_last_page_len[batch_idx]
+        tiles_per_page = page_size // self.n_block_size
+        num_n_blocks = cute.ceil_div(seqlen_kv, self.n_block_size)
 
         dtype = mQ_nope.element_type
         num_qo_heads = mQ_nope.shape[1]
@@ -214,16 +240,41 @@ class MLAPagedDecodeSm80:
         head_dim_kpe = mQ_pe.shape[2]
 
         smem = cutlass.utils.SmemAllocator()
-        sQ_nope = smem.allocate_tensor(dtype, sQ_nope_layout, byte_alignment=16)
-        sQ_pe = smem.allocate_tensor(dtype, sQ_pe_layout, byte_alignment=16)
-        sCKV = smem.allocate_tensor(dtype, sCKV_layout, byte_alignment=16)
-        sKPE = smem.allocate_tensor(dtype, sKPE_layout, byte_alignment=16)
-        sP = smem.allocate_tensor(dtype, sP_layout, byte_alignment=16)
+        sQ_nope = smem.allocate_tensor(
+            dtype,
+            sQ_nope_layout.outer,
+            byte_alignment=1024,
+            swizzle=sQ_nope_layout.inner,
+        )
+        sQ_pe = smem.allocate_tensor(
+            dtype,
+            sQ_pe_layout.outer,
+            byte_alignment=1024,
+            swizzle=sQ_pe_layout.inner,
+        )
+        sCKV = smem.allocate_tensor(
+            dtype,
+            sCKV_layout.outer,
+            byte_alignment=1024,
+            swizzle=sCKV_layout.inner,
+        )
+        sKPE = smem.allocate_tensor(
+            dtype,
+            sKPE_layout.outer,
+            byte_alignment=1024,
+            swizzle=sKPE_layout.inner,
+        )
+        sP = smem.allocate_tensor(
+            dtype,
+            sP_layout.outer,
+            byte_alignment=1024,
+            swizzle=sP_layout.inner,
+        )
         sRed = smem.allocate_tensor(cute.Float32, sRed_layout, byte_alignment=16)
         sO = sQ_nope
         sCKVt = cute.make_tensor(
             sCKV.iterator,
-            cute.make_layout((head_dim_ckv, self.n_block_size), stride=(1, head_dim_ckv)),
+            cute.select(sCKV.layout, mode=[1, 0, 2]),
         )
 
         mQ_nope = cute.domain_offset((batch_idx, 0, 0), mQ_nope)
@@ -268,11 +319,11 @@ class MLAPagedDecodeSm80:
         tSsQ_nope = thr_mma.partition_A(sQ_nope)
         tSrQ_nope = thr_mma.make_fragment_A(tSsQ_nope)
         tSsCKV = thr_mma.partition_B(sCKV)
-        tSrCKV = thr_mma.make_fragment_B(tSsCKV)
+        tSrCKV = thr_mma.make_fragment_B(tSsCKV[None, None, None, 0])
         tSsQ_pe = thr_mma.partition_A(sQ_pe)
         tSrQ_pe = thr_mma.make_fragment_A(tSsQ_pe)
         tSsKPE = thr_mma.partition_B(sKPE)
-        tSrKPE = thr_mma.make_fragment_B(tSsKPE)
+        tSrKPE = thr_mma.make_fragment_B(tSsKPE[None, None, None, 0])
         acc_S = cute.make_rmem_tensor(thr_mma.partition_shape_C(shape_S), cute.Float32)
         acc_S_mn = self.make_acc_tensor_mn_view(acc_S)
         tScS = thr_mma.partition_C(cS)
@@ -281,7 +332,7 @@ class MLAPagedDecodeSm80:
         tOsP = thr_mma.partition_A(sP)
         tOrP = thr_mma.make_fragment_A(tOsP)
         tOsCKVt = thr_mma.partition_B(sCKVt)
-        tOrCKVt = thr_mma.make_fragment_B(tOsCKVt)
+        tOrCKVt = thr_mma.make_fragment_B(tOsCKVt[None, None, None, 0])
         acc_O = thr_mma.make_fragment_C(thr_mma.partition_C(gO))
         acc_O.fill(0.0)
         acc_O_mn = self.make_acc_tensor_mn_view(acc_O)
@@ -316,17 +367,60 @@ class MLAPagedDecodeSm80:
 
         cute.copy(tiled_g2s_QCKV, tQgQ_nope, tQsQ_nope)
         cute.copy(tiled_g2s_QKPE, tQgQ_pe, tQsQ_pe)
+        first_page_id = mKV_indices[kv_start]
+        gCKV_0 = cute.local_tile(
+            mCKV_cache[first_page_id, None, None],
+            (self.n_block_size, head_dim_ckv),
+            (0, 0),
+        )
+        gKPE_0 = cute.local_tile(
+            mKPE_cache[first_page_id, None, None],
+            (self.n_block_size, head_dim_kpe),
+            (0, 0),
+        )
+        cute.copy(
+            tiled_g2s_QCKV,
+            thr_g2s_QCKV.partition_S(gCKV_0),
+            tCKVsCKV[None, None, None, 0],
+        )
+        cute.copy(
+            tiled_g2s_QKPE,
+            thr_g2s_QKPE.partition_S(gKPE_0),
+            tKPEsKPE[None, None, None, 0],
+        )
         cute.arch.cp_async_commit_group()
 
-        for n_block in range(num_kv_pages):
+        smem_pipe_read = 0
+        smem_pipe_write = 1
+
+        for n_block in range(num_n_blocks):
             acc_S.fill(0.0)
-            page_id = mKV_indices[kv_start + n_block]
-            tCKVgCKV = thr_g2s_QCKV.partition_S(mCKV_cache[page_id, None, None])
-            tKPEgKPE = thr_g2s_QKPE.partition_S(mKPE_cache[page_id, None, None])
-            cute.copy(tiled_g2s_QCKV, tCKVgCKV, tCKVsCKV)
-            cute.copy(tiled_g2s_QKPE, tKPEgKPE, tKPEsKPE)
+            next_n_block = n_block + 1
+            if next_n_block < num_n_blocks:
+                next_page_id = mKV_indices[kv_start + next_n_block // tiles_per_page]
+                next_sub_tile = next_n_block % tiles_per_page
+                gCKV_next = cute.local_tile(
+                    mCKV_cache[next_page_id, None, None],
+                    (self.n_block_size, head_dim_ckv),
+                    (next_sub_tile, 0),
+                )
+                gKPE_next = cute.local_tile(
+                    mKPE_cache[next_page_id, None, None],
+                    (self.n_block_size, head_dim_kpe),
+                    (next_sub_tile, 0),
+                )
+                cute.copy(
+                    tiled_g2s_QCKV,
+                    thr_g2s_QCKV.partition_S(gCKV_next),
+                    tCKVsCKV[None, None, None, smem_pipe_write],
+                )
+                cute.copy(
+                    tiled_g2s_QKPE,
+                    thr_g2s_QKPE.partition_S(gKPE_next),
+                    tKPEsKPE[None, None, None, smem_pipe_write],
+                )
             cute.arch.cp_async_commit_group()
-            cute.arch.cp_async_wait_group(0)
+            cute.arch.cp_async_wait_group(1)
             cute.arch.sync_threads()
 
             cute.copy(
@@ -336,7 +430,7 @@ class MLAPagedDecodeSm80:
             )
             cute.copy(
                 tiled_s2r_K,
-                tSsCKV_copy_view[None, None, 0],
+                tSsCKV_copy_view[None, None, 0, smem_pipe_read],
                 tSrCKV_copy_view[None, None, 0],
             )
             for k_block in cutlass.range_constexpr(cute.size(tSsQ_nope_copy_view, mode=[2])):
@@ -349,7 +443,7 @@ class MLAPagedDecodeSm80:
                     )
                     cute.copy(
                         tiled_s2r_K,
-                        tSsCKV_copy_view[None, None, next_k_block],
+                        tSsCKV_copy_view[None, None, next_k_block, smem_pipe_read],
                         tSrCKV_copy_view[None, None, next_k_block],
                     )
                 cute.gemm(
@@ -367,7 +461,7 @@ class MLAPagedDecodeSm80:
             )
             cute.copy(
                 tiled_s2r_K,
-                tSsKPE_copy_view[None, None, 0],
+                tSsKPE_copy_view[None, None, 0, smem_pipe_read],
                 tSrKPE_copy_view[None, None, 0],
             )
             for k_block in cutlass.range_constexpr(cute.size(tSsQ_pe_copy_view, mode=[2])):
@@ -380,7 +474,7 @@ class MLAPagedDecodeSm80:
                     )
                     cute.copy(
                         tiled_s2r_K,
-                        tSsKPE_copy_view[None, None, next_k_block],
+                        tSsKPE_copy_view[None, None, next_k_block, smem_pipe_read],
                         tSrKPE_copy_view[None, None, next_k_block],
                     )
                 cute.gemm(
@@ -391,10 +485,10 @@ class MLAPagedDecodeSm80:
                     acc_S,
                 )
 
-            if n_block == num_kv_pages - 1:
+            if n_block == num_n_blocks - 1:
                 for r in cutlass.range_constexpr(cute.size(tScS_mn, mode=[0])):
                     for c in cutlass.range_constexpr(cute.size(tScS_mn, mode=[1])):
-                        if tScS_mn[r, c][1] > mKV_last_page_len[batch_idx] - 1:
+                        if n_block * self.n_block_size + tScS_mn[r, c][1] >= seqlen_kv:
                             acc_S_mn[r, c] = -cute.Float32.inf
 
             for r in cutlass.range_constexpr(cute.size(acc_S_mn, mode=[0])):
@@ -440,7 +534,7 @@ class MLAPagedDecodeSm80:
             )
             cute.copy(
                 tiled_s2r_CKVt,
-                tOsCKVt_copy_view[None, None, 0],
+                tOsCKVt_copy_view[None, None, 0, smem_pipe_read],
                 tOrCKVt_copy_view[None, None, 0],
             )
             for k_block in cutlass.range_constexpr(cute.size(tOsP_copy_view, mode=[2])):
@@ -453,7 +547,7 @@ class MLAPagedDecodeSm80:
                     )
                     cute.copy(
                         tiled_s2r_CKVt,
-                        tOsCKVt_copy_view[None, None, next_k_block],
+                        tOsCKVt_copy_view[None, None, next_k_block, smem_pipe_read],
                         tOrCKVt_copy_view[None, None, next_k_block],
                     )
                 cute.gemm(
@@ -464,6 +558,10 @@ class MLAPagedDecodeSm80:
                     acc_O,
                 )
             cute.arch.sync_threads()
+            smem_pipe_read ^= 1
+            smem_pipe_write ^= 1
+
+        cute.arch.cp_async_wait_group(0)
 
         for r in cutlass.range_constexpr(cute.size(row_sum)):
             row_sum_cur = self.threadquad_reduce_sum(row_sum[r])

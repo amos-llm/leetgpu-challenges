@@ -10,11 +10,13 @@ class GQAPagedDecodeSm80:
         m_block_size: int = 16,
         n_block_size: int = 64,
         num_threads: int = 128,
+        num_stages: int = 2,
     ):
         self.m_block_size = m_block_size
         self.n_block_size = n_block_size
         self.num_threads = num_threads
         self.num_warps = num_threads // 32
+        self.num_stages = num_stages
 
     @staticmethod
     @cute.jit
@@ -66,10 +68,23 @@ class GQAPagedDecodeSm80:
         sm_scale_log2 = sm_scale * LOG2_E
         group_size = num_qo_heads // num_kv_heads
 
-        sQ_layout = cute.make_layout((self.m_block_size, head_dim), stride=(head_dim, 1))
-        sKV_layout = cute.make_layout((self.n_block_size, head_dim), stride=(head_dim, 1))
-        sP_layout = cute.make_layout(
-            (self.m_block_size, self.n_block_size), stride=(self.n_block_size, 1)
+        smem_atom = cute.make_composed_layout(
+            cute.make_swizzle(3, 4, 3),
+            0,
+            cute.make_layout((8, 64), stride=(64, 1)),
+        )
+        sQ_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.m_block_size, head_dim),
+            order=(0, 1),
+        )
+        sKV_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.n_block_size, head_dim, self.num_stages),
+            order=(0, 1, 2),
+        )
+        sP_layout = cute.tile_to_shape(
+            smem_atom, (self.m_block_size, self.n_block_size), order=(0, 1)
         )
         sRed_layout = cute.make_layout(
             (self.m_block_size, self.num_warps), stride=(self.num_warps, 1)
@@ -163,9 +178,9 @@ class GQAPagedDecodeSm80:
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
         mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
-        sQ_layout: cute.Layout,
-        sKV_layout: cute.Layout,
-        sP_layout: cute.Layout,
+        sQ_layout: cute.ComposedLayout,
+        sKV_layout: cute.ComposedLayout,
+        sP_layout: cute.ComposedLayout,
         sRed_layout: cute.Layout,
         tiled_g2s_QKV: cute.TiledCopy,
         tiled_mma: cute.TiledMma,
@@ -189,11 +204,34 @@ class GQAPagedDecodeSm80:
         group_size = num_qo_heads // num_kv_heads
 
         smem = cutlass.utils.SmemAllocator()
-        sQ = smem.allocate_tensor(dtype, sQ_layout, byte_alignment=16)
-        sK = smem.allocate_tensor(dtype, sKV_layout, byte_alignment=16)
-        sP = smem.allocate_tensor(dtype, sP_layout, byte_alignment=16)
-        sV = smem.allocate_tensor(dtype, sKV_layout, byte_alignment=16)
-        sVt = cute.make_tensor(sV.iterator, cute.select(sV.layout, mode=[1, 0]))
+        sQ = smem.allocate_tensor(
+            dtype,
+            sQ_layout.outer,
+            byte_alignment=1024,
+            swizzle=sQ_layout.inner,
+        )
+        sK = smem.allocate_tensor(
+            dtype,
+            sKV_layout.outer,
+            byte_alignment=1024,
+            swizzle=sKV_layout.inner,
+        )
+        sP = smem.allocate_tensor(
+            dtype,
+            sP_layout.outer,
+            byte_alignment=1024,
+            swizzle=sP_layout.inner,
+        )
+        sV = smem.allocate_tensor(
+            dtype,
+            sKV_layout.outer,
+            byte_alignment=1024,
+            swizzle=sKV_layout.inner,
+        )
+        sVt = cute.make_tensor(
+            sV.iterator,
+            cute.select(sV.layout, mode=[1, 0, 2]),
+        )
         sO = sQ
         sRed = smem.allocate_tensor(cute.Float32, sRed_layout, byte_alignment=16)
 
@@ -259,7 +297,7 @@ class GQAPagedDecodeSm80:
         tSsQ = thr_mma.partition_A(sQ)
         tSrQ = thr_mma.make_fragment_A(tSsQ)
         tSsK = thr_mma.partition_B(sK)
-        tSrK = thr_mma.make_fragment_B(tSsK)
+        tSrK = thr_mma.make_fragment_B(tSsK[None, None, None, 0])
         acc_S = cute.make_rmem_tensor(
             thr_mma.partition_shape_C(shape_S),
             cute.Float32,
@@ -270,7 +308,7 @@ class GQAPagedDecodeSm80:
         tOsP = thr_mma.partition_A(sP)
         tOrP = thr_mma.make_fragment_A(tOsP)
         tOsVt = thr_mma.partition_B(sVt)
-        tOrVt = thr_mma.make_fragment_B(tOsVt)
+        tOrVt = thr_mma.make_fragment_B(tOsVt[None, None, None, 0])
         acc_O = thr_mma.make_fragment_C(thr_mma.partition_C(gO))
         acc_O.fill(0.0)
         acc_O_mn = self.make_acc_tensor_mn_view(acc_O)
@@ -313,23 +351,43 @@ class GQAPagedDecodeSm80:
 
         kv_start = mKV_indptr[batch_idx]
         kv_end = mKV_indptr[batch_idx + 1]
-        first_page_id = mKV_indices[kv_start]
-        tKgK = thr_g2s_QKV.partition_S(gK[None, None, first_page_id])
-        cute.copy(tiled_g2s_QKV, tKgK, tKsK)
-        cute.arch.cp_async_commit_group()
-
         num_kv_pages = kv_end - kv_start
+
+        for stage in cutlass.range_constexpr(self.num_stages - 1):
+            if stage < num_kv_pages:
+                page_id = mKV_indices[kv_start + stage]
+                cute.copy(
+                    tiled_g2s_QKV,
+                    thr_g2s_QKV.partition_S(gK[None, None, page_id]),
+                    tKsK[None, None, None, stage],
+                )
+                cute.copy(
+                    tiled_g2s_QKV,
+                    thr_g2s_QKV.partition_S(gV[None, None, page_id]),
+                    tVsV[None, None, None, stage],
+                )
+            cute.arch.cp_async_commit_group()
+
+        smem_pipe_read = 0
+        smem_pipe_write = self.num_stages - 1
+
         for n_block in range(num_kv_pages):
             acc_S.fill(0.0)
-            page_id = mKV_indices[kv_start + n_block]
-            tVgV = thr_g2s_QKV.partition_S(gV[None, None, page_id])
-            cute.copy(
-                tiled_g2s_QKV,
-                tVgV,
-                tVsV,
-            )
+            next_n_block = n_block + self.num_stages - 1
+            if next_n_block < num_kv_pages:
+                next_page_id = mKV_indices[kv_start + next_n_block]
+                cute.copy(
+                    tiled_g2s_QKV,
+                    thr_g2s_QKV.partition_S(gK[None, None, next_page_id]),
+                    tKsK[None, None, None, smem_pipe_write],
+                )
+                cute.copy(
+                    tiled_g2s_QKV,
+                    thr_g2s_QKV.partition_S(gV[None, None, next_page_id]),
+                    tVsV[None, None, None, smem_pipe_write],
+                )
             cute.arch.cp_async_commit_group()
-            cute.arch.cp_async_wait_group(1)
+            cute.arch.cp_async_wait_group(self.num_stages - 1)
             cute.arch.sync_threads()
 
             cute.copy(
@@ -339,7 +397,7 @@ class GQAPagedDecodeSm80:
             )
             cute.copy(
                 tiled_s2r_K,
-                tSsK_copy_view[None, None, 0],
+                tSsK_copy_view[None, None, 0, smem_pipe_read],
                 tSrK_copy_view[None, None, 0],
             )
             for k_block in cutlass.range_constexpr(cute.size(tSsQ_copy_view, mode=[2])):
@@ -352,7 +410,7 @@ class GQAPagedDecodeSm80:
                     )
                     cute.copy(
                         tiled_s2r_K,
-                        tSsK_copy_view[None, None, next_k_block],
+                        tSsK_copy_view[None, None, next_k_block, smem_pipe_read],
                         tSrK_copy_view[None, None, next_k_block],
                     )
                 cute.gemm(
@@ -363,7 +421,6 @@ class GQAPagedDecodeSm80:
                     acc_S,
                 )
 
-            cute.arch.sync_threads()
             if n_block == num_kv_pages - 1:
                 for r in cutlass.range_constexpr(cute.size(tScS_mn, mode=[0])):
                     for c in cutlass.range_constexpr(cute.size(tScS_mn, mode=[1])):
@@ -379,14 +436,6 @@ class GQAPagedDecodeSm80:
                     sRed[row, warp_idx] = row_max_warp
 
             cute.arch.sync_threads()
-            if n_block + 1 < num_kv_pages:
-                next_page_id = mKV_indices[kv_start + n_block + 1]
-                cute.copy(
-                    tiled_g2s_QKV,
-                    thr_g2s_QKV.partition_S(gK[None, None, next_page_id]),
-                    tKsK,
-                )
-            cute.arch.cp_async_commit_group()
 
             for r in cutlass.range_constexpr(cute.size(row_max)):
                 row = tScS_mn[r, 0][0]
@@ -412,8 +461,6 @@ class GQAPagedDecodeSm80:
 
             rP.store(acc_S.load().to(dtype))
             cute.copy(tiled_r2s_PO, tSrP_copy_view, tSsP_copy_view)
-
-            cute.arch.cp_async_wait_group(1)
             cute.arch.sync_threads()
 
             cute.copy(
@@ -423,7 +470,7 @@ class GQAPagedDecodeSm80:
             )
             cute.copy(
                 tiled_s2r_Vt,
-                tOsVt_copy_view[None, None, 0],
+                tOsVt_copy_view[None, None, 0, smem_pipe_read],
                 tOrVt_copy_view[None, None, 0],
             )
             for k_block in cutlass.range_constexpr(cute.size(tOsVt_copy_view, mode=[2])):
@@ -436,7 +483,7 @@ class GQAPagedDecodeSm80:
                     )
                     cute.copy(
                         tiled_s2r_Vt,
-                        tOsVt_copy_view[None, None, next_k_block],
+                        tOsVt_copy_view[None, None, next_k_block, smem_pipe_read],
                         tOrVt_copy_view[None, None, next_k_block],
                     )
                 cute.gemm(
@@ -447,6 +494,8 @@ class GQAPagedDecodeSm80:
                     acc_O,
                 )
             cute.arch.sync_threads()
+            smem_pipe_read = (smem_pipe_read + 1) % self.num_stages
+            smem_pipe_write = (smem_pipe_write + 1) % self.num_stages
 
         cute.arch.cp_async_wait_group(0)
 

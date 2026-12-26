@@ -120,9 +120,31 @@ class MLARaggedPrefillSm80:
         len_indptr = mQO_indptr.shape[0]
         sm_scale_log2 = sm_scale * LOG2_E
 
-        sQ_layout = cute.make_layout((self.m_block_size, head_dim_qk), stride=(head_dim_qk, 1))
-        sK_layout = cute.make_layout((self.n_block_size, head_dim_qk), stride=(head_dim_qk, 1))
-        sV_layout = cute.make_layout((self.n_block_size, head_dim_vo), stride=(head_dim_vo, 1))
+        smem_atom = cute.make_composed_layout(
+            cute.make_swizzle(3, 4, 3),
+            0,
+            cute.make_layout((8, 64), stride=(64, 1)),
+        )
+        sQ_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.m_block_size, head_dim_qk),
+            order=(0, 1),
+        )
+        sK_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.n_block_size, head_dim_qk),
+            order=(0, 1),
+        )
+        sV_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.n_block_size, head_dim_vo),
+            order=(0, 1),
+        )
+        sO_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.m_block_size, head_dim_vo),
+            order=(0, 1),
+        )
 
         tiled_g2s_QKV = cute.make_tiled_copy_tv(
             cute.make_copy_atom(
@@ -194,6 +216,7 @@ class MLARaggedPrefillSm80:
             sQ_layout,
             sK_layout,
             sV_layout,
+            sO_layout,
             tiled_g2s_QKV,
             tiled_mma,
             tiled_s2r_Q,
@@ -221,9 +244,10 @@ class MLARaggedPrefillSm80:
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [total_q, num_qo_heads, vo_dim], bf16
         mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
-        sQ_layout: cute.Layout,
-        sK_layout: cute.Layout,
-        sV_layout: cute.Layout,
+        sQ_layout: cute.ComposedLayout,
+        sK_layout: cute.ComposedLayout,
+        sV_layout: cute.ComposedLayout,
+        sO_layout: cute.ComposedLayout,
         tiled_g2s_QKV: cute.TiledCopy,
         tiled_mma: cute.TiledMma,
         tiled_s2r_Q: cute.TiledCopy,
@@ -256,16 +280,28 @@ class MLARaggedPrefillSm80:
             nvvm.exit()
 
         smem = cutlass.utils.SmemAllocator()
-        sQ = smem.allocate_tensor(dtype, sQ_layout, byte_alignment=16)
-        sK = smem.allocate_tensor(dtype, sK_layout, byte_alignment=16)
-        sV = smem.allocate_tensor(dtype, sV_layout, byte_alignment=16)
+        sQ = smem.allocate_tensor(
+            dtype,
+            sQ_layout.outer,
+            byte_alignment=1024,
+            swizzle=sQ_layout.inner,
+        )
+        sK = smem.allocate_tensor(
+            dtype,
+            sK_layout.outer,
+            byte_alignment=1024,
+            swizzle=sK_layout.inner,
+        )
+        sV = smem.allocate_tensor(
+            dtype,
+            sV_layout.outer,
+            byte_alignment=1024,
+            swizzle=sV_layout.inner,
+        )
         sVt = cute.make_tensor(sV.iterator, cute.select(sV.layout, mode=[1, 0]))
         sO = cute.make_tensor(
             sQ.iterator,
-            cute.make_layout(
-                (self.m_block_size, head_dim_vo),
-                stride=(head_dim_vo, 1),
-            ),
+            sO_layout.outer,
         )
 
         mQ = cute.domain_offset((qo_start, qo_head_idx, 0), mQ)

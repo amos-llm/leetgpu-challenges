@@ -11,7 +11,7 @@ class GEMMSm80:
         n_block_size: int = 128,
         k_block_size: int = 32,
         num_threads: int = 128,
-        num_stages: int = 3,
+        num_stages: int = 4,
     ):
         self.m_block_size = m_block_size
         self.n_block_size = n_block_size
@@ -47,13 +47,20 @@ class GEMMSm80:
         dtype = mA.element_type
         M, N = mA.shape[0], mB.shape[0]
 
-        sA_layout = cute.make_layout(
-            (self.m_block_size, self.k_block_size, self.num_stages),
-            stride=(self.k_block_size, 1, self.m_block_size * self.k_block_size),
+        smem_atom = cute.make_composed_layout(
+            cute.make_swizzle(2, 4, 3),
+            0,
+            cute.make_layout((8, 32), stride=(32, 1)),
         )
-        sB_layout = cute.make_layout(
+        sA_layout = cute.tile_to_shape(
+            smem_atom,
+            (self.m_block_size, self.k_block_size, self.num_stages),
+            order=(0, 1, 2),
+        )
+        sB_layout = cute.tile_to_shape(
+            smem_atom,
             (self.n_block_size, self.k_block_size, self.num_stages),
-            stride=(self.k_block_size, 1, self.n_block_size * self.k_block_size),
+            order=(0, 1, 2),
         )
 
         tiled_g2s_AB = cute.make_tiled_copy_tv(
@@ -105,8 +112,8 @@ class GEMMSm80:
         mA: cute.Tensor,
         mB: cute.Tensor,
         mC: cute.Tensor,
-        sA_layout: cute.Layout,
-        sB_layout: cute.Layout,
+        sA_layout: cute.ComposedLayout,
+        sB_layout: cute.ComposedLayout,
         tiled_g2s_AB: cute.TiledCopy,
         tiled_mma: cute.TiledMma,
         tiled_s2r_A: cute.TiledCopy,
@@ -119,8 +126,18 @@ class GEMMSm80:
         M, N = mA.shape[0], mB.shape[0]
 
         smem = cutlass.utils.SmemAllocator()
-        sA = smem.allocate_tensor(dtype, sA_layout, byte_alignment=16)
-        sB = smem.allocate_tensor(dtype, sB_layout, byte_alignment=16)
+        sA = smem.allocate_tensor(
+            dtype,
+            sA_layout.outer,
+            byte_alignment=1024,
+            swizzle=sA_layout.inner,
+        )
+        sB = smem.allocate_tensor(
+            dtype,
+            sB_layout.outer,
+            byte_alignment=1024,
+            swizzle=sB_layout.inner,
+        )
 
         mcA = cute.make_identity_tensor(mA.shape)
         mcB = cute.make_identity_tensor(mB.shape)
