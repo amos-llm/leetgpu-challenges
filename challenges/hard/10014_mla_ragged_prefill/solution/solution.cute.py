@@ -110,7 +110,7 @@ class MLARaggedPrefillSm80:
         mQOIndptr: cute.Tensor,  # [len_indptr], int32
         mKVIndptr: cute.Tensor,  # [len_indptr], int32
         sm_scale: cute.Float32,
-        mO: cute.Tensor,  # [total_q, num_qo_heads, vo_dim], bf16
+        mOutput: cute.Tensor,  # [total_q, num_qo_heads, vo_dim], bf16
         mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
         max_seqlen_q: cute.Int32,
     ):
@@ -211,7 +211,7 @@ class MLARaggedPrefillSm80:
             mQOIndptr,
             mKVIndptr,
             sm_scale_log2,
-            mO,
+            mOutput,
             mLSE,
             sQ_layout,
             sK_layout,
@@ -242,7 +242,7 @@ class MLARaggedPrefillSm80:
         mQOIndptr: cute.Tensor,  # [len_indptr], int32
         mKVIndptr: cute.Tensor,  # [len_indptr], int32
         sm_scale_log2: cute.Float32,
-        mO: cute.Tensor,  # [total_q, num_qo_heads, vo_dim], bf16
+        mOutput: cute.Tensor,  # [total_q, num_qo_heads, vo_dim], bf16
         mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
         sQ_layout: cute.ComposedLayout,
         sK_layout: cute.ComposedLayout,
@@ -328,12 +328,12 @@ class MLARaggedPrefillSm80:
                 stride=(mV.stride[0], mV.stride[2]),
             ),
         )
-        mO = cute.domain_offset((qo_start, qo_head_idx, 0), mO)
-        mO = cute.make_tensor(
-            mO.iterator.align(16),
+        mOutput = cute.domain_offset((qo_start, qo_head_idx, 0), mOutput)
+        mOutput = cute.make_tensor(
+            mOutput.iterator.align(16),
             cute.make_layout(
                 (seqlen_q, head_dim_vo),
-                stride=(mO.stride[0], mO.stride[2]),
+                stride=(mOutput.stride[0], mOutput.stride[2]),
             ),
         )
 
@@ -355,9 +355,9 @@ class MLARaggedPrefillSm80:
             (self.n_block_size, head_dim_vo),
             (None, 0),
         )
-        gO = cute.local_tile(mO, (self.m_block_size, head_dim_vo), (m_block, 0))
+        gO = cute.local_tile(mOutput, (self.m_block_size, head_dim_vo), (m_block, 0))
         cO = cute.local_tile(
-            cute.make_identity_tensor(mO.shape),
+            cute.make_identity_tensor(mOutput.shape),
             (self.m_block_size, head_dim_vo),
             (m_block, 0),
         )
@@ -581,7 +581,7 @@ class MLARaggedPrefillSm80:
                 )
 
 
-# q, k, v, mQOIndptr, mKVIndptr, mO, mLSE are tensors on the GPU
+# q, k, v, mQOIndptr, mKVIndptr, mOutput, mLSE are tensors on the GPU
 @cute.jit
 def solve(
     q: cute.Tensor,  # [total_q, num_qo_heads, qk_dim], bf16

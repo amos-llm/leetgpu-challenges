@@ -97,12 +97,12 @@ class GQARaggedPrefillSm80:
         mQOIndptr: cute.Tensor,  # [len_indptr], int32
         mKVIndptr: cute.Tensor,  # [len_indptr], int32
         sm_scale: cute.Float32,
-        mO: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
+        mOutput: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
         mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
         max_seqlen_q: cute.Int32,
     ):
         dtype = mQ.element_type
-        num_qo_heads, head_dim = mO.shape[1], mO.shape[2]
+        num_qo_heads, head_dim = mOutput.shape[1], mOutput.shape[2]
         len_indptr = mQOIndptr.shape[0]
         sm_scale_log2 = sm_scale * LOG2_E
 
@@ -187,7 +187,7 @@ class GQARaggedPrefillSm80:
             mQOIndptr,
             mKVIndptr,
             sm_scale_log2,
-            mO,
+            mOutput,
             mLSE,
             sQ_layout,
             sKV_layout,
@@ -216,7 +216,7 @@ class GQARaggedPrefillSm80:
         mQOIndptr: cute.Tensor,  # [len_indptr], int32
         mKVIndptr: cute.Tensor,  # [len_indptr], int32
         sm_scale_log2: cute.Float32,
-        mO: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
+        mOutput: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
         mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
         sQ_layout: cute.ComposedLayout,
         sKV_layout: cute.ComposedLayout,
@@ -242,7 +242,7 @@ class GQARaggedPrefillSm80:
             nvvm.exit()
 
         dtype = mQ.element_type
-        head_dim = mO.shape[2]
+        head_dim = mOutput.shape[2]
 
         smem = cutlass.utils.SmemAllocator()
         sQ = smem.allocate_tensor(
@@ -281,19 +281,19 @@ class GQARaggedPrefillSm80:
                 stride=(mV.stride[0], mV.stride[2]),
             ),
         )
-        mO = cute.domain_offset((qo_start, qo_head_idx, 0), mO)
-        mO = cute.make_tensor(
-            mO.iterator.align(16),
+        mOutput = cute.domain_offset((qo_start, qo_head_idx, 0), mOutput)
+        mOutput = cute.make_tensor(
+            mOutput.iterator.align(16),
             cute.make_layout(
                 (seqlen_q, head_dim),
-                stride=(mO.stride[0], mO.stride[2]),
+                stride=(mOutput.stride[0], mOutput.stride[2]),
             ),
         )
 
         gQ = cute.local_tile(mQ, (self.m_block_size, head_dim), (m_block, 0))
         gK = cute.local_tile(mK, (self.n_block_size, head_dim), (None, 0))
         gV = cute.local_tile(mV, (self.n_block_size, head_dim), (None, 0))
-        gO = cute.local_tile(mO, (self.m_block_size, head_dim), (m_block, 0))
+        gO = cute.local_tile(mOutput, (self.m_block_size, head_dim), (m_block, 0))
         cQO = cute.local_tile(
             cute.make_identity_tensor(mQ.shape),
             (self.m_block_size, head_dim),
@@ -526,7 +526,7 @@ class GQARaggedPrefillSm80:
                 )
 
 
-# q, k, v, mQOIndptr, mKVIndptr, mO, mLSE are tensors on the GPU
+# q, k, v, mQOIndptr, mKVIndptr, mOutput, mLSE are tensors on the GPU
 @cute.jit
 def solve(
     q: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16

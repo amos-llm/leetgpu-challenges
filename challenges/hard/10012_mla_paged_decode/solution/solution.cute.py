@@ -53,20 +53,20 @@ class MLAPagedDecodeSm80:
     def __call__(
         self,
         mQNope: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
-        mQPe: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_kpe], bf16
+        mQPE: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_kpe], bf16
         mCKVCache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
         mKPECache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
         mKVIndptr: cute.Tensor,  # [len_indptr], int32
         mKVIndices: cute.Tensor,  # [num_kv_indices], int32
         mKVLastPageLen: cute.Tensor,  # [batch_size], int32
         sm_scale: cute.Float32,
-        mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
+        mOutput: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
         mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
     ):
         dtype = mQNope.element_type
         batch_size = mQNope.shape[0]
         head_dim_ckv = mQNope.shape[2]
-        head_dim_kpe = mQPe.shape[2]
+        head_dim_kpe = mQPE.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
 
         smem_atom = cute.make_composed_layout(
@@ -161,14 +161,14 @@ class MLAPagedDecodeSm80:
 
         self.kernel(
             mQNope,
-            mQPe,
+            mQPE,
             mCKVCache,
             mKPECache,
             mKVIndptr,
             mKVIndices,
             mKVLastPageLen,
             sm_scale_log2,
-            mO,
+            mOutput,
             mLSE,
             sQ_nope_layout,
             sQ_pe_layout,
@@ -197,14 +197,14 @@ class MLAPagedDecodeSm80:
     def kernel(
         self,
         mQNope: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
-        mQPe: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_kpe], bf16
+        mQPE: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_kpe], bf16
         mCKVCache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
         mKPECache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
         mKVIndptr: cute.Tensor,  # [len_indptr], int32
         mKVIndices: cute.Tensor,  # [num_kv_indices], int32
         mKVLastPageLen: cute.Tensor,  # [batch_size], int32
         sm_scale_log2: cute.Float32,
-        mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
+        mOutput: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
         mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
         sQ_nope_layout: cute.ComposedLayout,
         sQ_pe_layout: cute.ComposedLayout,
@@ -237,7 +237,7 @@ class MLAPagedDecodeSm80:
         dtype = mQNope.element_type
         num_qo_heads = mQNope.shape[1]
         head_dim_ckv = mQNope.shape[2]
-        head_dim_kpe = mQPe.shape[2]
+        head_dim_kpe = mQPE.shape[2]
 
         smem = cutlass.utils.SmemAllocator()
         sQ_nope = smem.allocate_tensor(
@@ -278,8 +278,8 @@ class MLAPagedDecodeSm80:
         )
 
         mQNope = cute.domain_offset((batch_idx, 0, 0), mQNope)
-        mQPe = cute.domain_offset((batch_idx, 0, 0), mQPe)
-        mO = cute.domain_offset((batch_idx, 0, 0), mO)
+        mQPE = cute.domain_offset((batch_idx, 0, 0), mQPE)
+        mOutput = cute.domain_offset((batch_idx, 0, 0), mOutput)
 
         gQ_nope = cute.make_tensor(
             mQNope.iterator.align(16),
@@ -292,17 +292,17 @@ class MLAPagedDecodeSm80:
             ),
         )
         gQ_pe = cute.make_tensor(
-            mQPe.iterator.align(16),
+            mQPE.iterator.align(16),
             cute.make_layout(
                 (num_qo_heads, head_dim_kpe),
-                stride=(mQPe.stride[1], mQPe.stride[2]),
+                stride=(mQPE.stride[1], mQPE.stride[2]),
             ),
         )
         gO = cute.make_tensor(
-            mO.iterator.align(16),
+            mOutput.iterator.align(16),
             cute.make_layout(
                 (num_qo_heads, head_dim_ckv),
-                stride=(mO.stride[1], mO.stride[2]),
+                stride=(mOutput.stride[1], mOutput.stride[2]),
             ),
         )
         shape_S = (self.m_block_size, self.n_block_size)
@@ -597,7 +597,7 @@ class MLAPagedDecodeSm80:
             cute.copy(tiled_s2g_O, tOsO[None, m, None], tOgO[None, m, None])
 
 
-# mQNope, mQPe, mCKVCache, mKPECache, mKVIndptr, mKVIndices, mKVLastPageLen, mO, mLSE are
+# mQNope, mQPE, mCKVCache, mKPECache, mKVIndptr, mKVIndices, mKVLastPageLen, mOutput, mLSE are
 # tensors on the GPU
 @cute.jit
 def solve(

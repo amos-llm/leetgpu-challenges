@@ -15,13 +15,13 @@ class FusedAddRMSNormSm80:
     @cute.jit
     def __call__(
         self,
-        mH: cute.Tensor,
-        mR: cute.Tensor,
-        mW: cute.Tensor,
-        mO: cute.Tensor,
+        mHiddenStates: cute.Tensor,
+        mResidual: cute.Tensor,
+        mWeight: cute.Tensor,
+        mOutput: cute.Tensor,
     ):
-        batch_size = mH.shape[0]
-        self.kernel(mH, mR, mW, mO).launch(
+        batch_size = mHiddenStates.shape[0]
+        self.kernel(mHiddenStates, mResidual, mWeight, mOutput).launch(
             grid=[batch_size, 1, 1],
             block=[self.num_threads, 1, 1],
         )
@@ -29,33 +29,33 @@ class FusedAddRMSNormSm80:
     @cute.kernel
     def kernel(
         self,
-        mH: cute.Tensor,
-        mR: cute.Tensor,
-        mW: cute.Tensor,
-        mO: cute.Tensor,
+        mHiddenStates: cute.Tensor,
+        mResidual: cute.Tensor,
+        mWeight: cute.Tensor,
+        mOutput: cute.Tensor,
     ):
         tidx, _, _ = cute.arch.thread_idx()
         bidx, _, _ = cute.arch.block_idx()
         warp_idx = cute.arch.warp_idx()
         lane_idx = cute.arch.lane_idx()
 
-        hidden_size = mH.shape[1]
+        hidden_size = mHiddenStates.shape[1]
 
         tiled_copy = cute.make_tiled_copy_tv(
             cute.make_copy_atom(
                 cute.nvgpu.CopyUniversalOp(),
-                mH.element_type,
+                mHiddenStates.element_type,
                 num_bits_per_copy=128,
             ),
             cute.make_layout((self.num_threads,)),
-            cute.make_layout((128 // mH.element_type.width,)),
+            cute.make_layout((128 // mHiddenStates.element_type.width,)),
         )
 
         thr_copy = tiled_copy.get_slice(tidx)
 
-        gH = mH[bidx, None]
-        gR = mR[bidx, None]
-        gO = mO[bidx, None]
+        gH = mHiddenStates[bidx, None]
+        gR = mResidual[bidx, None]
+        gO = mOutput[bidx, None]
 
         tHgH = thr_copy.partition_S(gH)
         tHrH = cute.make_fragment_like(tHgH)
@@ -63,7 +63,7 @@ class FusedAddRMSNormSm80:
         tRgR = thr_copy.partition_S(gR)
         tRrR = cute.make_fragment_like(tRgR)
         tRrR.fill(0)
-        tWgW = thr_copy.partition_S(mW)
+        tWgW = thr_copy.partition_S(mWeight)
         tWrW = cute.make_fragment_like(tWgW)
         tWrW.fill(0)
         tOgO = thr_copy.partition_D(gO)
@@ -96,7 +96,7 @@ class FusedAddRMSNormSm80:
         inv_rms = cute.math.rsqrt(sum_sq / hidden_size + self.eps)
         y = x * inv_rms * w
 
-        tOrO.store(y.to(mO.element_type))
+        tOrO.store(y.to(mOutput.element_type))
         cute.copy(tiled_copy, tOrO, tOgO, pred=tHpH)
 
 

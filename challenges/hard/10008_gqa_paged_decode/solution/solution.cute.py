@@ -59,11 +59,11 @@ class GQAPagedDecodeSm80:
         mKVIndices: cute.Tensor,  # [num_kv_indices], int32
         mKVLastPageLen: cute.Tensor,  # [batch_size], int32
         sm_scale: cute.Float32,
-        mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
+        mOutput: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
         mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
     ):
         dtype = mQ.element_type
-        batch_size, num_qo_heads, head_dim = mO.shape
+        batch_size, num_qo_heads, head_dim = mOutput.shape
         num_kv_heads = mKCache.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
         group_size = num_qo_heads // num_kv_heads
@@ -144,7 +144,7 @@ class GQAPagedDecodeSm80:
             mKVIndices,
             mKVLastPageLen,
             sm_scale_log2,
-            mO,
+            mOutput,
             mLSE,
             sQ_layout,
             sKV_layout,
@@ -176,7 +176,7 @@ class GQAPagedDecodeSm80:
         mKVIndices: cute.Tensor,  # [num_kv_indices], int32
         mKVLastPageLen: cute.Tensor,  # [batch_size], int32
         sm_scale_log2: cute.Float32,
-        mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
+        mOutput: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
         mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
         sQ_layout: cute.ComposedLayout,
         sKV_layout: cute.ComposedLayout,
@@ -259,19 +259,19 @@ class GQAPagedDecodeSm80:
                 stride=(mV.stride[1], mV.stride[3], mV.stride[0]),
             ),
         )
-        mO = cute.domain_offset((batch_idx, kv_head_idx * group_size, 0), mO)
-        mO = cute.make_tensor(
-            mO.iterator.align(16),
+        mOutput = cute.domain_offset((batch_idx, kv_head_idx * group_size, 0), mOutput)
+        mOutput = cute.make_tensor(
+            mOutput.iterator.align(16),
             cute.make_layout(
                 (group_size, head_dim),
-                stride=(mO.stride[1], mO.stride[2]),
+                stride=(mOutput.stride[1], mOutput.stride[2]),
             ),
         )
 
         gQ = cute.local_tile(mQ, (self.m_block_size, head_dim), (m_block, 0))
         gK = cute.local_tile(mK, (self.n_block_size, head_dim), (0, 0, None))
         gV = cute.local_tile(mV, (self.n_block_size, head_dim), (0, 0, None))
-        gO = cute.local_tile(mO, (self.m_block_size, head_dim), (m_block, 0))
+        gO = cute.local_tile(mOutput, (self.m_block_size, head_dim), (m_block, 0))
         cQO = cute.local_tile(
             cute.make_identity_tensor(mQ.shape),
             (self.m_block_size, head_dim),
@@ -534,7 +534,7 @@ class GQAPagedDecodeSm80:
                 )
 
 
-# q, mKCache, mVCache, mKVIndptr, mKVIndices, mKVLastPageLen, mO, mLSE are tensors on the GPU
+# q, mKCache, mVCache, mKVIndptr, mKVIndices, mKVLastPageLen, mOutput, mLSE are tensors on the GPU
 @cute.jit
 def solve(
     q: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
