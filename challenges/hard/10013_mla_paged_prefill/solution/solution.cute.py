@@ -51,23 +51,23 @@ class MLAPagedPrefillSm80:
     @cute.jit
     def __call__(
         self,
-        mQ_nope: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
-        mQ_pe: cute.Tensor,  # [total_q, num_qo_heads, head_dim_kpe], bf16
-        mCKV_cache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
-        mKPE_cache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
-        mQO_indptr: cute.Tensor,  # [len_indptr], int32
-        mKV_indptr: cute.Tensor,  # [len_indptr], int32
-        mKV_indices: cute.Tensor,  # [num_kv_indices], int32
-        mKV_last_page_len: cute.Tensor,  # [batch_size], int32
+        mQNope: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
+        mQPe: cute.Tensor,  # [total_q, num_qo_heads, head_dim_kpe], bf16
+        mCKVCache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
+        mKPECache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
+        mQOIndptr: cute.Tensor,  # [len_indptr], int32
+        mKVIndptr: cute.Tensor,  # [len_indptr], int32
+        mKVIndices: cute.Tensor,  # [num_kv_indices], int32
+        mKVLastPageLen: cute.Tensor,  # [batch_size], int32
         sm_scale: cute.Float32,
         mO: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
         mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
         max_seqlen_q: cute.Int32,
     ):
-        dtype = mQ_nope.element_type
-        batch_size = mKV_last_page_len.shape[0]
-        head_dim_ckv = mQ_nope.shape[2]
-        head_dim_kpe = mQ_pe.shape[2]
+        dtype = mQNope.element_type
+        batch_size = mKVLastPageLen.shape[0]
+        head_dim_ckv = mQNope.shape[2]
+        head_dim_kpe = mQPe.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
 
         smem_atom = cute.make_composed_layout(
@@ -156,14 +156,14 @@ class MLAPagedPrefillSm80:
         )
 
         self.kernel(
-            mQ_nope,
-            mQ_pe,
-            mCKV_cache,
-            mKPE_cache,
-            mQO_indptr,
-            mKV_indptr,
-            mKV_indices,
-            mKV_last_page_len,
+            mQNope,
+            mQPe,
+            mCKVCache,
+            mKPECache,
+            mQOIndptr,
+            mKVIndptr,
+            mKVIndices,
+            mKVLastPageLen,
             sm_scale_log2,
             mO,
             mLSE,
@@ -193,14 +193,14 @@ class MLAPagedPrefillSm80:
     @cute.kernel
     def kernel(
         self,
-        mQ_nope: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
-        mQ_pe: cute.Tensor,  # [total_q, num_qo_heads, head_dim_kpe], bf16
-        mCKV_cache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
-        mKPE_cache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
-        mQO_indptr: cute.Tensor,  # [len_indptr], int32
-        mKV_indptr: cute.Tensor,  # [len_indptr], int32
-        mKV_indices: cute.Tensor,  # [num_kv_indices], int32
-        mKV_last_page_len: cute.Tensor,  # [batch_size], int32
+        mQNope: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
+        mQPe: cute.Tensor,  # [total_q, num_qo_heads, head_dim_kpe], bf16
+        mCKVCache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
+        mKPECache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
+        mQOIndptr: cute.Tensor,  # [len_indptr], int32
+        mKVIndptr: cute.Tensor,  # [len_indptr], int32
+        mKVIndices: cute.Tensor,  # [num_kv_indices], int32
+        mKVLastPageLen: cute.Tensor,  # [batch_size], int32
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16
         mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
@@ -224,23 +224,23 @@ class MLAPagedPrefillSm80:
         lane_idx = cute.arch.lane_idx()
         token_idx, batch_idx, _ = cute.arch.block_idx()
 
-        qo_start = mQO_indptr[batch_idx]
-        qo_end = mQO_indptr[batch_idx + 1]
+        qo_start = mQOIndptr[batch_idx]
+        qo_end = mQOIndptr[batch_idx + 1]
         seqlen_q = qo_end - qo_start
-        kv_start = mKV_indptr[batch_idx]
-        kv_end = mKV_indptr[batch_idx + 1]
+        kv_start = mKVIndptr[batch_idx]
+        kv_end = mKVIndptr[batch_idx + 1]
         num_kv_pages = kv_end - kv_start
-        page_size = mCKV_cache.shape[1]
-        seqlen_kv = (num_kv_pages - 1) * page_size + mKV_last_page_len[batch_idx]
+        page_size = mCKVCache.shape[1]
+        seqlen_kv = (num_kv_pages - 1) * page_size + mKVLastPageLen[batch_idx]
         prefix = seqlen_kv - seqlen_q
 
         if token_idx >= seqlen_q:
             nvvm.exit()
 
-        dtype = mQ_nope.element_type
-        num_qo_heads = mQ_nope.shape[1]
-        head_dim_ckv = mQ_nope.shape[2]
-        head_dim_kpe = mQ_pe.shape[2]
+        dtype = mQNope.element_type
+        num_qo_heads = mQNope.shape[1]
+        head_dim_ckv = mQNope.shape[2]
+        head_dim_kpe = mQPe.shape[2]
 
         smem = cutlass.utils.SmemAllocator()
         sQ_nope = smem.allocate_tensor(
@@ -262,25 +262,33 @@ class MLAPagedPrefillSm80:
         sO = sQ_nope
         sCKVt = cute.make_tensor(sCKV.iterator, cute.select(sCKV.layout, mode=[1, 0]))
 
-        mQ_nope = cute.domain_offset((qo_start + token_idx, 0, 0), mQ_nope)
-        mQ_pe = cute.domain_offset((qo_start + token_idx, 0, 0), mQ_pe)
+        mQNope = cute.domain_offset((qo_start + token_idx, 0, 0), mQNope)
+        mQPe = cute.domain_offset((qo_start + token_idx, 0, 0), mQPe)
         mO = cute.domain_offset((qo_start + token_idx, 0, 0), mO)
 
         gQ_nope = cute.make_tensor(
-            mQ_nope.iterator.align(16),
+            mQNope.iterator.align(16),
             cute.make_layout(
-                (num_qo_heads, head_dim_ckv), stride=(mQ_nope.stride[1], mQ_nope.stride[2])
+                (num_qo_heads, head_dim_ckv),
+                stride=(
+                    mQNope.stride[1],
+                    mQNope.stride[2],
+                ),
             ),
         )
         gQ_pe = cute.make_tensor(
-            mQ_pe.iterator.align(16),
+            mQPe.iterator.align(16),
             cute.make_layout(
-                (num_qo_heads, head_dim_kpe), stride=(mQ_pe.stride[1], mQ_pe.stride[2])
+                (num_qo_heads, head_dim_kpe),
+                stride=(mQPe.stride[1], mQPe.stride[2]),
             ),
         )
         gO = cute.make_tensor(
             mO.iterator.align(16),
-            cute.make_layout((num_qo_heads, head_dim_ckv), stride=(mO.stride[1], mO.stride[2])),
+            cute.make_layout(
+                (num_qo_heads, head_dim_ckv),
+                stride=(mO.stride[1], mO.stride[2]),
+            ),
         )
         shape_S = (self.m_block_size, self.n_block_size)
         cS = cute.make_identity_tensor(shape_S)
@@ -356,9 +364,9 @@ class MLAPagedPrefillSm80:
 
         for n_block in range(num_kv_pages):
             acc_S.fill(0.0)
-            page_id = mKV_indices[kv_start + n_block]
-            tCKVgCKV = thr_g2s_QCKV.partition_S(mCKV_cache[page_id, None, None])
-            tKPEgKPE = thr_g2s_QKPE.partition_S(mKPE_cache[page_id, None, None])
+            page_id = mKVIndices[kv_start + n_block]
+            tCKVgCKV = thr_g2s_QCKV.partition_S(mCKVCache[page_id, None, None])
+            tKPEgKPE = thr_g2s_QKPE.partition_S(mKPECache[page_id, None, None])
             cute.copy(tiled_g2s_QCKV, tCKVgCKV, tCKVsCKV)
             cute.copy(tiled_g2s_QKPE, tKPEgKPE, tKPEsKPE)
             cute.arch.cp_async_commit_group()
@@ -527,8 +535,8 @@ class MLAPagedPrefillSm80:
             cute.copy(tiled_s2g_O, tOsO[None, m, None], tOgO[None, m, None])
 
 
-# q_nope, q_pe, ckv_cache, kpe_cache, qo_indptr, kv_indptr, kv_indices, kv_last_page_len, output,
-# lse are tensors on the GPU
+# mQNope, mQPe, mCKVCache, mKPECache, mQOIndptr, mKVIndptr, mKVIndices, mKVLastPageLen, mO,
+# mLSE are tensors on the GPU
 @cute.jit
 def solve(
     q_nope: cute.Tensor,  # [total_q, num_qo_heads, head_dim_ckv], bf16

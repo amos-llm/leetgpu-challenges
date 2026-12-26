@@ -53,18 +53,18 @@ class GQAPagedDecodeSm80:
     def __call__(
         self,
         mQ: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
-        mK_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
-        mV_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
-        mKV_indptr: cute.Tensor,  # [len_indptr], int32
-        mKV_indices: cute.Tensor,  # [num_kv_indices], int32
-        mKV_last_page_len: cute.Tensor,  # [batch_size], int32
+        mKCache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+        mVCache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+        mKVIndptr: cute.Tensor,  # [len_indptr], int32
+        mKVIndices: cute.Tensor,  # [num_kv_indices], int32
+        mKVLastPageLen: cute.Tensor,  # [batch_size], int32
         sm_scale: cute.Float32,
         mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
         mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
     ):
         dtype = mQ.element_type
         batch_size, num_qo_heads, head_dim = mO.shape
-        num_kv_heads = mK_cache.shape[2]
+        num_kv_heads = mKCache.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
         group_size = num_qo_heads // num_kv_heads
 
@@ -138,11 +138,11 @@ class GQAPagedDecodeSm80:
 
         self.kernel(
             mQ,
-            mK_cache,
-            mV_cache,
-            mKV_indptr,
-            mKV_indices,
-            mKV_last_page_len,
+            mKCache,
+            mVCache,
+            mKVIndptr,
+            mKVIndices,
+            mKVLastPageLen,
             sm_scale_log2,
             mO,
             mLSE,
@@ -170,11 +170,11 @@ class GQAPagedDecodeSm80:
     def kernel(
         self,
         mQ: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
-        mK_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
-        mV_cache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
-        mKV_indptr: cute.Tensor,  # [len_indptr], int32
-        mKV_indices: cute.Tensor,  # [num_kv_indices], int32
-        mKV_last_page_len: cute.Tensor,  # [batch_size], int32
+        mKCache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+        mVCache: cute.Tensor,  # [num_pages, page_size, num_kv_heads, head_dim], bf16
+        mKVIndptr: cute.Tensor,  # [len_indptr], int32
+        mKVIndices: cute.Tensor,  # [num_kv_indices], int32
+        mKVLastPageLen: cute.Tensor,  # [batch_size], int32
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16
         mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
@@ -196,11 +196,11 @@ class GQAPagedDecodeSm80:
         m_block, batch_idx, kv_head_idx = cute.arch.block_idx()
 
         dtype = mQ.element_type
-        num_total_pages = mK_cache.shape[0]
-        page_size = mK_cache.shape[1]
-        head_dim = mK_cache.shape[3]
+        num_total_pages = mKCache.shape[0]
+        page_size = mKCache.shape[1]
+        head_dim = mKCache.shape[3]
         num_qo_heads = mQ.shape[1]
-        num_kv_heads = mK_cache.shape[2]
+        num_kv_heads = mKCache.shape[2]
         group_size = num_qo_heads // num_kv_heads
 
         smem = cutlass.utils.SmemAllocator()
@@ -243,7 +243,7 @@ class GQAPagedDecodeSm80:
                 stride=(mQ.stride[1], mQ.stride[2]),
             ),
         )
-        mK = cute.domain_offset((0, 0, kv_head_idx, 0), mK_cache)
+        mK = cute.domain_offset((0, 0, kv_head_idx, 0), mKCache)
         mK = cute.make_tensor(
             mK.iterator.align(16),
             cute.make_layout(
@@ -251,7 +251,7 @@ class GQAPagedDecodeSm80:
                 stride=(mK.stride[1], mK.stride[3], mK.stride[0]),
             ),
         )
-        mV = cute.domain_offset((0, 0, kv_head_idx, 0), mV_cache)
+        mV = cute.domain_offset((0, 0, kv_head_idx, 0), mVCache)
         mV = cute.make_tensor(
             mV.iterator.align(16),
             cute.make_layout(
@@ -349,13 +349,13 @@ class GQAPagedDecodeSm80:
                     tQsQ[None, m, None],
                 )
 
-        kv_start = mKV_indptr[batch_idx]
-        kv_end = mKV_indptr[batch_idx + 1]
+        kv_start = mKVIndptr[batch_idx]
+        kv_end = mKVIndptr[batch_idx + 1]
         num_kv_pages = kv_end - kv_start
 
         for stage in cutlass.range_constexpr(self.num_stages - 1):
             if stage < num_kv_pages:
-                page_id = mKV_indices[kv_start + stage]
+                page_id = mKVIndices[kv_start + stage]
                 cute.copy(
                     tiled_g2s_QKV,
                     thr_g2s_QKV.partition_S(gK[None, None, page_id]),
@@ -375,7 +375,7 @@ class GQAPagedDecodeSm80:
             acc_S.fill(0.0)
             next_n_block = n_block + self.num_stages - 1
             if next_n_block < num_kv_pages:
-                next_page_id = mKV_indices[kv_start + next_n_block]
+                next_page_id = mKVIndices[kv_start + next_n_block]
                 cute.copy(
                     tiled_g2s_QKV,
                     thr_g2s_QKV.partition_S(gK[None, None, next_page_id]),
@@ -424,7 +424,7 @@ class GQAPagedDecodeSm80:
             if n_block == num_kv_pages - 1:
                 for r in cutlass.range_constexpr(cute.size(tScS_mn, mode=[0])):
                     for c in cutlass.range_constexpr(cute.size(tScS_mn, mode=[1])):
-                        if tScS_mn[r, c][1] > mKV_last_page_len[batch_idx] - 1:
+                        if tScS_mn[r, c][1] > mKVLastPageLen[batch_idx] - 1:
                             acc_S_mn[r, c] = -cute.Float32.inf
 
             for r in cutlass.range_constexpr(cute.size(row_max)):
@@ -534,7 +534,7 @@ class GQAPagedDecodeSm80:
                 )
 
 
-# q, k_cache, v_cache, kv_indptr, kv_indices, kv_last_page_len, output, lse are tensors on the GPU
+# q, mKCache, mVCache, mKVIndptr, mKVIndices, mKVLastPageLen, mO, mLSE are tensors on the GPU
 @cute.jit
 def solve(
     q: cute.Tensor,  # [batch_size, num_qo_heads, head_dim], bf16

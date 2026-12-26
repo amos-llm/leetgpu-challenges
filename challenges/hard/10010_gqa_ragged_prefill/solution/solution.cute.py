@@ -94,8 +94,8 @@ class GQARaggedPrefillSm80:
         mQ: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
         mK: cute.Tensor,  # [total_kv, num_kv_heads, head_dim], bf16
         mV: cute.Tensor,  # [total_kv, num_kv_heads, head_dim], bf16
-        mQO_indptr: cute.Tensor,  # [len_indptr], int32
-        mKV_indptr: cute.Tensor,  # [len_indptr], int32
+        mQOIndptr: cute.Tensor,  # [len_indptr], int32
+        mKVIndptr: cute.Tensor,  # [len_indptr], int32
         sm_scale: cute.Float32,
         mO: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
         mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
@@ -103,7 +103,7 @@ class GQARaggedPrefillSm80:
     ):
         dtype = mQ.element_type
         num_qo_heads, head_dim = mO.shape[1], mO.shape[2]
-        len_indptr = mQO_indptr.shape[0]
+        len_indptr = mQOIndptr.shape[0]
         sm_scale_log2 = sm_scale * LOG2_E
 
         smem_atom = cute.make_composed_layout(
@@ -184,8 +184,8 @@ class GQARaggedPrefillSm80:
             mQ,
             mK,
             mV,
-            mQO_indptr,
-            mKV_indptr,
+            mQOIndptr,
+            mKVIndptr,
             sm_scale_log2,
             mO,
             mLSE,
@@ -213,8 +213,8 @@ class GQARaggedPrefillSm80:
         mQ: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
         mK: cute.Tensor,  # [total_kv, num_kv_heads, head_dim], bf16
         mV: cute.Tensor,  # [total_kv, num_kv_heads, head_dim], bf16
-        mQO_indptr: cute.Tensor,  # [len_indptr], int32
-        mKV_indptr: cute.Tensor,  # [len_indptr], int32
+        mQOIndptr: cute.Tensor,  # [len_indptr], int32
+        mKVIndptr: cute.Tensor,  # [len_indptr], int32
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16
         mLSE: cute.Tensor,  # [total_q, num_qo_heads], fp32
@@ -233,10 +233,10 @@ class GQARaggedPrefillSm80:
         m_block, batch_idx, qo_head_idx = cute.arch.block_idx()
         kv_head_idx = qo_head_idx // (mQ.shape[1] // mK.shape[1])
 
-        qo_start = mQO_indptr[batch_idx]
-        seqlen_q = mQO_indptr[batch_idx + 1] - qo_start
-        kv_start = mKV_indptr[batch_idx]
-        seqlen_kv = mKV_indptr[batch_idx + 1] - kv_start
+        qo_start = mQOIndptr[batch_idx]
+        seqlen_q = mQOIndptr[batch_idx + 1] - qo_start
+        kv_start = mKVIndptr[batch_idx]
+        seqlen_kv = mKVIndptr[batch_idx + 1] - kv_start
         q_block_start = m_block * self.m_block_size
         if q_block_start >= seqlen_q:
             nvvm.exit()
@@ -526,7 +526,7 @@ class GQARaggedPrefillSm80:
                 )
 
 
-# q, k, v, qo_indptr, kv_indptr, output, lse are tensors on the GPU
+# q, k, v, mQOIndptr, mKVIndptr, mO, mLSE are tensors on the GPU
 @cute.jit
 def solve(
     q: cute.Tensor,  # [total_q, num_qo_heads, head_dim], bf16

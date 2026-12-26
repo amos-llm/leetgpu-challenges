@@ -50,19 +50,19 @@ class DSASparseAttentionSm80:
     @cute.jit
     def __call__(
         self,
-        mQ_nope: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_ckv], bf16
-        mQ_pe: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_kpe], bf16
-        mCKV_cache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
-        mKPE_cache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
-        mSparse_indices: cute.Tensor,  # [num_tokens, topk], int32
+        mQNope: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_ckv], bf16
+        mQPe: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_kpe], bf16
+        mCKVCache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
+        mKPECache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
+        mSparseIndices: cute.Tensor,  # [num_tokens, topk], int32
         sm_scale: cute.Float32,
         mO: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_ckv], bf16
         mLSE: cute.Tensor,  # [num_tokens, num_qo_heads], fp32
     ):
-        dtype = mQ_nope.element_type
-        num_tokens = mQ_nope.shape[0]
-        head_dim_ckv = mQ_nope.shape[2]
-        head_dim_kpe = mQ_pe.shape[2]
+        dtype = mQNope.element_type
+        num_tokens = mQNope.shape[0]
+        head_dim_ckv = mQNope.shape[2]
+        head_dim_kpe = mQPe.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
 
         smem_atom = cute.make_composed_layout(
@@ -169,11 +169,11 @@ class DSASparseAttentionSm80:
         )
 
         self.kernel(
-            mQ_nope,
-            mQ_pe,
-            mCKV_cache,
-            mKPE_cache,
-            mSparse_indices,
+            mQNope,
+            mQPe,
+            mCKVCache,
+            mKPECache,
+            mSparseIndices,
             sm_scale_log2,
             mO,
             mLSE,
@@ -205,11 +205,11 @@ class DSASparseAttentionSm80:
     @cute.kernel
     def kernel(
         self,
-        mQ_nope: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_ckv], bf16
-        mQ_pe: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_kpe], bf16
-        mCKV_cache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
-        mKPE_cache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
-        mSparse_indices: cute.Tensor,  # [num_tokens, topk], int32
+        mQNope: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_ckv], bf16
+        mQPe: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_kpe], bf16
+        mCKVCache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
+        mKPECache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
+        mSparseIndices: cute.Tensor,  # [num_tokens, topk], int32
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_ckv], bf16
         mLSE: cute.Tensor,  # [num_tokens, num_qo_heads], fp32
@@ -235,15 +235,15 @@ class DSASparseAttentionSm80:
         lane_idx = cute.arch.lane_idx()
         token_idx, _, _ = cute.arch.block_idx()
 
-        num_pages = mCKV_cache.shape[0]
-        page_size = mCKV_cache.shape[1]
-        topk = mSparse_indices.shape[1]
+        num_pages = mCKVCache.shape[0]
+        page_size = mCKVCache.shape[1]
+        topk = mSparseIndices.shape[1]
         num_kv_blocks = topk // self.n_block_size
 
-        dtype = mQ_nope.element_type
-        num_qo_heads = mQ_nope.shape[1]
-        head_dim_ckv = mQ_nope.shape[2]
-        head_dim_kpe = mQ_pe.shape[2]
+        dtype = mQNope.element_type
+        num_qo_heads = mQNope.shape[1]
+        head_dim_ckv = mQNope.shape[2]
+        head_dim_kpe = mQPe.shape[2]
 
         smem = cutlass.utils.SmemAllocator()
         sQ_nope = smem.allocate_tensor(
@@ -283,17 +283,17 @@ class DSASparseAttentionSm80:
             cute.select(sCKV.layout, mode=[1, 0]),
         )
 
-        mQ_nope = cute.domain_offset((token_idx, 0, 0), mQ_nope)
-        mQ_pe = cute.domain_offset((token_idx, 0, 0), mQ_pe)
-        mCKV_cache = cute.make_tensor(
-            mCKV_cache.iterator,
+        mQNope = cute.domain_offset((token_idx, 0, 0), mQNope)
+        mQPe = cute.domain_offset((token_idx, 0, 0), mQPe)
+        mCKVCache = cute.make_tensor(
+            mCKVCache.iterator,
             cute.make_layout(
                 (num_pages * page_size, head_dim_ckv),
                 stride=(head_dim_ckv, 1),
             ),
         )
-        mKPE_cache = cute.make_tensor(
-            mKPE_cache.iterator,
+        mKPECache = cute.make_tensor(
+            mKPECache.iterator,
             cute.make_layout(
                 (num_pages * page_size, head_dim_kpe),
                 stride=(head_dim_kpe, 1),
@@ -302,20 +302,28 @@ class DSASparseAttentionSm80:
         mO = cute.domain_offset((token_idx, 0, 0), mO)
 
         gQ_nope = cute.make_tensor(
-            mQ_nope.iterator.align(16),
+            mQNope.iterator.align(16),
             cute.make_layout(
-                (num_qo_heads, head_dim_ckv), stride=(mQ_nope.stride[1], mQ_nope.stride[2])
+                (num_qo_heads, head_dim_ckv),
+                stride=(
+                    mQNope.stride[1],
+                    mQNope.stride[2],
+                ),
             ),
         )
         gQ_pe = cute.make_tensor(
-            mQ_pe.iterator.align(16),
+            mQPe.iterator.align(16),
             cute.make_layout(
-                (num_qo_heads, head_dim_kpe), stride=(mQ_pe.stride[1], mQ_pe.stride[2])
+                (num_qo_heads, head_dim_kpe),
+                stride=(mQPe.stride[1], mQPe.stride[2]),
             ),
         )
         gO = cute.make_tensor(
             mO.iterator.align(16),
-            cute.make_layout((num_qo_heads, head_dim_ckv), stride=(mO.stride[1], mO.stride[2])),
+            cute.make_layout(
+                (num_qo_heads, head_dim_ckv),
+                stride=(mO.stride[1], mO.stride[2]),
+            ),
         )
         shape_S = (self.m_block_size, self.n_block_size)
         cS = cute.make_identity_tensor(shape_S)
@@ -394,9 +402,9 @@ class DSASparseAttentionSm80:
 
             for r in cutlass.range_constexpr(32):
                 n = (tidx // 64) * 32 + r
-                slot = mSparse_indices[token_idx, n_block * self.n_block_size + n]
+                slot = mSparseIndices[token_idx, n_block * self.n_block_size + n]
                 gCKV_cur = cute.make_tensor(
-                    cute.domain_offset((slot, 0), mCKV_cache).iterator.align(16),
+                    cute.domain_offset((slot, 0), mCKVCache).iterator.align(16),
                     cute.make_layout((1, head_dim_ckv)),
                 )
                 sCKV_cur = cute.local_tile(sCKV, (1, head_dim_ckv), (n, 0))
@@ -411,9 +419,9 @@ class DSASparseAttentionSm80:
 
             for r in cutlass.range_constexpr(4):
                 n = (tidx // 8) * 4 + r
-                slot = mSparse_indices[token_idx, n_block * self.n_block_size + n]
+                slot = mSparseIndices[token_idx, n_block * self.n_block_size + n]
                 gKPE_cur = cute.make_tensor(
-                    cute.domain_offset((slot, 0), mKPE_cache).iterator.align(16),
+                    cute.domain_offset((slot, 0), mKPECache).iterator.align(16),
                     cute.make_layout((1, head_dim_kpe)),
                 )
                 sKPE_cur = cute.local_tile(sKPE, (1, head_dim_kpe), (n, 0))
@@ -586,7 +594,7 @@ class DSASparseAttentionSm80:
             cute.copy(tiled_s2g_O, tOsO[None, m, None], tOgO[None, m, None])
 
 
-# q_nope, q_pe, ckv_cache, kpe_cache, sparse_indices, output, lse are tensors on the GPU
+# mQNope, mQPe, mCKVCache, mKPECache, mSparseIndices, mO, mLSE are tensors on the GPU
 @cute.jit
 def solve(
     q_nope: cute.Tensor,  # [num_tokens, num_qo_heads, head_dim_ckv], bf16

@@ -52,21 +52,21 @@ class MLAPagedDecodeSm80:
     @cute.jit
     def __call__(
         self,
-        mQ_nope: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
-        mQ_pe: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_kpe], bf16
-        mCKV_cache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
-        mKPE_cache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
-        mKV_indptr: cute.Tensor,  # [len_indptr], int32
-        mKV_indices: cute.Tensor,  # [num_kv_indices], int32
-        mKV_last_page_len: cute.Tensor,  # [batch_size], int32
+        mQNope: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
+        mQPe: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_kpe], bf16
+        mCKVCache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
+        mKPECache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
+        mKVIndptr: cute.Tensor,  # [len_indptr], int32
+        mKVIndices: cute.Tensor,  # [num_kv_indices], int32
+        mKVLastPageLen: cute.Tensor,  # [batch_size], int32
         sm_scale: cute.Float32,
         mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
         mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
     ):
-        dtype = mQ_nope.element_type
-        batch_size = mQ_nope.shape[0]
-        head_dim_ckv = mQ_nope.shape[2]
-        head_dim_kpe = mQ_pe.shape[2]
+        dtype = mQNope.element_type
+        batch_size = mQNope.shape[0]
+        head_dim_ckv = mQNope.shape[2]
+        head_dim_kpe = mQPe.shape[2]
         sm_scale_log2 = sm_scale * LOG2_E
 
         smem_atom = cute.make_composed_layout(
@@ -160,13 +160,13 @@ class MLAPagedDecodeSm80:
         )
 
         self.kernel(
-            mQ_nope,
-            mQ_pe,
-            mCKV_cache,
-            mKPE_cache,
-            mKV_indptr,
-            mKV_indices,
-            mKV_last_page_len,
+            mQNope,
+            mQPe,
+            mCKVCache,
+            mKPECache,
+            mKVIndptr,
+            mKVIndices,
+            mKVLastPageLen,
             sm_scale_log2,
             mO,
             mLSE,
@@ -196,13 +196,13 @@ class MLAPagedDecodeSm80:
     @cute.kernel
     def kernel(
         self,
-        mQ_nope: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
-        mQ_pe: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_kpe], bf16
-        mCKV_cache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
-        mKPE_cache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
-        mKV_indptr: cute.Tensor,  # [len_indptr], int32
-        mKV_indices: cute.Tensor,  # [num_kv_indices], int32
-        mKV_last_page_len: cute.Tensor,  # [batch_size], int32
+        mQNope: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
+        mQPe: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_kpe], bf16
+        mCKVCache: cute.Tensor,  # [num_pages, page_size, head_dim_ckv], bf16
+        mKPECache: cute.Tensor,  # [num_pages, page_size, head_dim_kpe], bf16
+        mKVIndptr: cute.Tensor,  # [len_indptr], int32
+        mKVIndices: cute.Tensor,  # [num_kv_indices], int32
+        mKVLastPageLen: cute.Tensor,  # [batch_size], int32
         sm_scale_log2: cute.Float32,
         mO: cute.Tensor,  # [batch_size, num_qo_heads, head_dim_ckv], bf16
         mLSE: cute.Tensor,  # [batch_size, num_qo_heads], fp32
@@ -226,18 +226,18 @@ class MLAPagedDecodeSm80:
         lane_idx = cute.arch.lane_idx()
         batch_idx, _, _ = cute.arch.block_idx()
 
-        kv_start = mKV_indptr[batch_idx]
-        kv_end = mKV_indptr[batch_idx + 1]
+        kv_start = mKVIndptr[batch_idx]
+        kv_end = mKVIndptr[batch_idx + 1]
         num_kv_pages = kv_end - kv_start
-        page_size = mCKV_cache.shape[1]
-        seqlen_kv = (num_kv_pages - 1) * page_size + mKV_last_page_len[batch_idx]
+        page_size = mCKVCache.shape[1]
+        seqlen_kv = (num_kv_pages - 1) * page_size + mKVLastPageLen[batch_idx]
         tiles_per_page = page_size // self.n_block_size
         num_n_blocks = cute.ceil_div(seqlen_kv, self.n_block_size)
 
-        dtype = mQ_nope.element_type
-        num_qo_heads = mQ_nope.shape[1]
-        head_dim_ckv = mQ_nope.shape[2]
-        head_dim_kpe = mQ_pe.shape[2]
+        dtype = mQNope.element_type
+        num_qo_heads = mQNope.shape[1]
+        head_dim_ckv = mQNope.shape[2]
+        head_dim_kpe = mQPe.shape[2]
 
         smem = cutlass.utils.SmemAllocator()
         sQ_nope = smem.allocate_tensor(
@@ -277,25 +277,33 @@ class MLAPagedDecodeSm80:
             cute.select(sCKV.layout, mode=[1, 0, 2]),
         )
 
-        mQ_nope = cute.domain_offset((batch_idx, 0, 0), mQ_nope)
-        mQ_pe = cute.domain_offset((batch_idx, 0, 0), mQ_pe)
+        mQNope = cute.domain_offset((batch_idx, 0, 0), mQNope)
+        mQPe = cute.domain_offset((batch_idx, 0, 0), mQPe)
         mO = cute.domain_offset((batch_idx, 0, 0), mO)
 
         gQ_nope = cute.make_tensor(
-            mQ_nope.iterator.align(16),
+            mQNope.iterator.align(16),
             cute.make_layout(
-                (num_qo_heads, head_dim_ckv), stride=(mQ_nope.stride[1], mQ_nope.stride[2])
+                (num_qo_heads, head_dim_ckv),
+                stride=(
+                    mQNope.stride[1],
+                    mQNope.stride[2],
+                ),
             ),
         )
         gQ_pe = cute.make_tensor(
-            mQ_pe.iterator.align(16),
+            mQPe.iterator.align(16),
             cute.make_layout(
-                (num_qo_heads, head_dim_kpe), stride=(mQ_pe.stride[1], mQ_pe.stride[2])
+                (num_qo_heads, head_dim_kpe),
+                stride=(mQPe.stride[1], mQPe.stride[2]),
             ),
         )
         gO = cute.make_tensor(
             mO.iterator.align(16),
-            cute.make_layout((num_qo_heads, head_dim_ckv), stride=(mO.stride[1], mO.stride[2])),
+            cute.make_layout(
+                (num_qo_heads, head_dim_ckv),
+                stride=(mO.stride[1], mO.stride[2]),
+            ),
         )
         shape_S = (self.m_block_size, self.n_block_size)
         cS = cute.make_identity_tensor(shape_S)
@@ -367,14 +375,14 @@ class MLAPagedDecodeSm80:
 
         cute.copy(tiled_g2s_QCKV, tQgQ_nope, tQsQ_nope)
         cute.copy(tiled_g2s_QKPE, tQgQ_pe, tQsQ_pe)
-        first_page_id = mKV_indices[kv_start]
+        first_page_id = mKVIndices[kv_start]
         gCKV_0 = cute.local_tile(
-            mCKV_cache[first_page_id, None, None],
+            mCKVCache[first_page_id, None, None],
             (self.n_block_size, head_dim_ckv),
             (0, 0),
         )
         gKPE_0 = cute.local_tile(
-            mKPE_cache[first_page_id, None, None],
+            mKPECache[first_page_id, None, None],
             (self.n_block_size, head_dim_kpe),
             (0, 0),
         )
@@ -397,15 +405,15 @@ class MLAPagedDecodeSm80:
             acc_S.fill(0.0)
             next_n_block = n_block + 1
             if next_n_block < num_n_blocks:
-                next_page_id = mKV_indices[kv_start + next_n_block // tiles_per_page]
+                next_page_id = mKVIndices[kv_start + next_n_block // tiles_per_page]
                 next_sub_tile = next_n_block % tiles_per_page
                 gCKV_next = cute.local_tile(
-                    mCKV_cache[next_page_id, None, None],
+                    mCKVCache[next_page_id, None, None],
                     (self.n_block_size, head_dim_ckv),
                     (next_sub_tile, 0),
                 )
                 gKPE_next = cute.local_tile(
-                    mKPE_cache[next_page_id, None, None],
+                    mKPECache[next_page_id, None, None],
                     (self.n_block_size, head_dim_kpe),
                     (next_sub_tile, 0),
                 )
@@ -589,7 +597,7 @@ class MLAPagedDecodeSm80:
             cute.copy(tiled_s2g_O, tOsO[None, m, None], tOgO[None, m, None])
 
 
-# q_nope, q_pe, ckv_cache, kpe_cache, kv_indptr, kv_indices, kv_last_page_len, output, lse are
+# mQNope, mQPe, mCKVCache, mKPECache, mKVIndptr, mKVIndices, mKVLastPageLen, mO, mLSE are
 # tensors on the GPU
 @cute.jit
 def solve(
