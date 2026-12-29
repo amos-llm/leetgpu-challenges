@@ -259,6 +259,7 @@ class GEMMSm90:
         k_block_size: int = 64,
         num_mma_warpgroups: int = 2,
         num_stages: int = 3,
+        group_m: int = 8,
     ):
         self.m_block_size = m_block_size
         self.n_block_size = n_block_size
@@ -266,6 +267,18 @@ class GEMMSm90:
         self.num_mma_warpgroups = num_mma_warpgroups
         self.num_dma_warpgroups = 1
         self.num_stages = num_stages
+        self.group_m = group_m
+
+    @cute.jit
+    def _tile_to_mn(self, tile_idx: cute.Int32, grid_m: cute.Int32, grid_n: cute.Int32):
+        tiles_per_group = self.group_m * grid_n
+        group_id = tile_idx // tiles_per_group
+        first_m = group_id * self.group_m
+        group_size_m = min(self.group_m, grid_m - first_m)
+        idx_in_group = tile_idx - group_id * tiles_per_group
+        m_tile = first_m + (idx_in_group % group_size_m)
+        n_tile = idx_in_group // group_size_m
+        return m_tile, n_tile
 
     @cute.jit
     def __call__(self, mA: cute.Tensor, mB: cute.Tensor, mC: cute.Tensor):
@@ -330,6 +343,14 @@ class GEMMSm90:
             tiled_mma,
         )
 
+        grid_m = cute.ceil_div(M, self.m_block_size)
+        grid_n = cute.ceil_div(N, self.n_block_size)
+        num_tiles = grid_m * grid_n
+        num_sms = cutlass.utils.HardwareInfo().get_device_multiprocessor_count()
+        grid_size = num_sms
+        if num_tiles < num_sms:
+            grid_size = num_tiles
+
         self.kernel(
             tma_atom_A,
             tma_tensor_A,
@@ -343,11 +364,7 @@ class GEMMSm90:
             tiled_mma,
             tiled_r2s_C,
         ).launch(
-            grid=[
-                cute.ceil_div(M, self.m_block_size),
-                cute.ceil_div(N, self.n_block_size),
-                1,
-            ],
+            grid=[grid_size, 1, 1],
             block=[
                 (self.num_mma_warpgroups + self.num_dma_warpgroups)
                 * cute.arch.THREADS_PER_WARPGROUP,
@@ -372,7 +389,8 @@ class GEMMSm90:
         tiled_r2s_C: cute.TiledCopy,
     ):
         tidx, _, _ = cute.arch.thread_idx()
-        bidx, bidy, _ = cute.arch.block_idx()
+        bidx, _, _ = cute.arch.block_idx()
+        grid_dim_x, _, _ = cute.arch.grid_dim()
         warp_idx = cute.arch.warp_idx()
         wg_idx = cute.arch.make_warp_uniform(warp_idx // cute.arch.WARPS_PER_WARPGROUP)
         warp_idx_in_wg = cute.arch.make_warp_uniform(warp_idx % cute.arch.WARPS_PER_WARPGROUP)
@@ -415,36 +433,15 @@ class GEMMSm90:
         cute.arch.mbarrier_init_fence()
         cute.arch.sync_threads()
 
+        grid_m = cute.ceil_div(tma_tensor_A.shape[0], self.m_block_size)
+        grid_n = cute.ceil_div(tma_tensor_B.shape[0], self.n_block_size)
+        num_tiles = grid_m * grid_n
         num_k_tiles = cute.ceil_div(tma_tensor_A.shape[1], self.k_block_size)
+
         if wg_idx == self.num_mma_warpgroups:
             cute.arch.setmaxregister_decrease(40)
 
             if warp_idx_in_wg == 0:
-                gA = cute.local_tile(
-                    tma_tensor_A,
-                    (self.m_block_size, self.k_block_size),
-                    (bidx, None),
-                )
-                gB = cute.local_tile(
-                    tma_tensor_B,
-                    (self.n_block_size, self.k_block_size),
-                    (bidy, None),
-                )
-                tAsA, tAgA = cute.nvgpu.cpasync.tma_partition(
-                    tma_atom_A,
-                    0,
-                    cute.make_layout(1),
-                    cute.group_modes(sA, 0, 2),
-                    cute.group_modes(gA, 0, 2),
-                )
-                tBsB, tBgB = cute.nvgpu.cpasync.tma_partition(
-                    tma_atom_B,
-                    0,
-                    cute.make_layout(1),
-                    cute.group_modes(sB, 0, 2),
-                    cute.group_modes(gB, 0, 2),
-                )
-
                 tma_copy_bytes = cute.size_in_bytes(
                     dtype,
                     cute.slice_(sA_layout, (None, None, 0)),
@@ -455,32 +452,62 @@ class GEMMSm90:
 
                 stage = 0
                 phase = 1
-                for k_tile in range(num_k_tiles):
-                    cute.arch.mbarrier_wait(empty_mbars + stage, phase)
+                tile_idx = bidx
+                while tile_idx < num_tiles:
+                    m_tile, n_tile = self._tile_to_mn(tile_idx, grid_m, grid_n)
+                    gA = cute.local_tile(
+                        tma_tensor_A,
+                        (self.m_block_size, self.k_block_size),
+                        (m_tile, None),
+                    )
+                    gB = cute.local_tile(
+                        tma_tensor_B,
+                        (self.n_block_size, self.k_block_size),
+                        (n_tile, None),
+                    )
+                    tAsA, tAgA = cute.nvgpu.cpasync.tma_partition(
+                        tma_atom_A,
+                        0,
+                        cute.make_layout(1),
+                        cute.group_modes(sA, 0, 2),
+                        cute.group_modes(gA, 0, 2),
+                    )
+                    tBsB, tBgB = cute.nvgpu.cpasync.tma_partition(
+                        tma_atom_B,
+                        0,
+                        cute.make_layout(1),
+                        cute.group_modes(sB, 0, 2),
+                        cute.group_modes(gB, 0, 2),
+                    )
 
-                    with cute.arch.elect_one():
-                        cute.arch.mbarrier_arrive_and_expect_tx(
-                            full_mbars + stage,
-                            tma_copy_bytes,
+                    for k_tile in range(num_k_tiles):
+                        cute.arch.mbarrier_wait(empty_mbars + stage, phase)
+
+                        with cute.arch.elect_one():
+                            cute.arch.mbarrier_arrive_and_expect_tx(
+                                full_mbars + stage,
+                                tma_copy_bytes,
+                            )
+
+                        cute.copy(
+                            tma_atom_A,
+                            tAgA[None, k_tile],
+                            tAsA[None, stage],
+                            tma_bar_ptr=full_mbars + stage,
+                        )
+                        cute.copy(
+                            tma_atom_B,
+                            tBgB[None, k_tile],
+                            tBsB[None, stage],
+                            tma_bar_ptr=full_mbars + stage,
                         )
 
-                    cute.copy(
-                        tma_atom_A,
-                        tAgA[None, k_tile],
-                        tAsA[None, stage],
-                        tma_bar_ptr=full_mbars + stage,
-                    )
-                    cute.copy(
-                        tma_atom_B,
-                        tBgB[None, k_tile],
-                        tBsB[None, stage],
-                        tma_bar_ptr=full_mbars + stage,
-                    )
+                        stage += 1
+                        if stage == self.num_stages:
+                            stage = 0
+                            phase ^= 1
 
-                    stage += 1
-                    if stage == self.num_stages:
-                        stage = 0
-                        phase ^= 1
+                    tile_idx += grid_dim_x
         else:
             cute.arch.setmaxregister_increase(232)
 
@@ -494,59 +521,75 @@ class GEMMSm90:
             acc_shape = thr_mma.partition_shape_C((self.m_block_size, self.n_block_size))
             acc = cute.make_rmem_tensor(acc_shape, cute.Float32)
 
-            stage = 0
-            phase = 0
-            for k_tile in range(num_k_tiles):
-                cute.arch.mbarrier_wait(full_mbars + stage, phase)
-                tiled_mma.set(cute.nvgpu.warpgroup.Field.ACCUMULATE, k_tile > 0)
-                cute.nvgpu.warpgroup.fence()
-                for k_block in cutlass.range_constexpr(cute.size(tCrA, mode=[2])):
-                    cute.gemm(
-                        tiled_mma,
-                        acc,
-                        tCrA[None, None, k_block, stage],
-                        tCrB[None, None, k_block, stage],
-                        acc,
-                    )
-                    tiled_mma.set(cute.nvgpu.warpgroup.Field.ACCUMULATE, True)
-                cute.nvgpu.warpgroup.commit_group()
-                cute.nvgpu.warpgroup.wait_group(0)
-                with cute.arch.elect_one():
-                    cute.arch.mbarrier_arrive(empty_mbars + stage)
-
-                stage += 1
-                if stage == self.num_stages:
-                    stage = 0
-                    phase ^= 1
-
             tRS_rAcc = thr_r2s_C.retile(acc)
             tRS_rC = cute.make_rmem_tensor_like(tRS_rAcc, dtype)
             tRS_sC = thr_r2s_C.partition_D(sC)
 
-            tRS_rC.store(tRS_rAcc.load().to(dtype))
-            cute.copy(tiled_r2s_C, tRS_rC, tRS_sC)
+            stage = 0
+            phase = 0
+            tile_idx = bidx
+            while tile_idx < num_tiles:
+                m_tile, n_tile = self._tile_to_mn(tile_idx, grid_m, grid_n)
 
-            cute.arch.fence_view_async_shared()
-            cute.arch.barrier(
-                barrier_id=1,
-                number_of_threads=self.num_mma_warpgroups * cute.arch.THREADS_PER_WARPGROUP,
-            )
+                for k_tile in range(num_k_tiles):
+                    cute.arch.mbarrier_wait(full_mbars + stage, phase)
+                    tiled_mma.set(cute.nvgpu.warpgroup.Field.ACCUMULATE, k_tile > 0)
+                    cute.nvgpu.warpgroup.fence()
+                    for k_block in cutlass.range_constexpr(cute.size(tCrA, mode=[2])):
+                        cute.gemm(
+                            tiled_mma,
+                            acc,
+                            tCrA[None, None, k_block, stage],
+                            tCrB[None, None, k_block, stage],
+                            acc,
+                        )
+                        tiled_mma.set(cute.nvgpu.warpgroup.Field.ACCUMULATE, True)
+                    cute.nvgpu.warpgroup.commit_group()
+                    cute.nvgpu.warpgroup.wait_group(0)
+                    with cute.arch.elect_one():
+                        cute.arch.mbarrier_arrive(empty_mbars + stage)
+
+                    stage += 1
+                    if stage == self.num_stages:
+                        stage = 0
+                        phase ^= 1
+
+                tRS_rC.store(tRS_rAcc.load().to(dtype))
+
+                if warp_idx == 0:
+                    cute.arch.cp_async_bulk_wait_group(0)
+                cute.arch.barrier(
+                    barrier_id=1,
+                    number_of_threads=self.num_mma_warpgroups * cute.arch.THREADS_PER_WARPGROUP,
+                )
+
+                cute.copy(tiled_r2s_C, tRS_rC, tRS_sC)
+
+                cute.arch.fence_view_async_shared()
+                cute.arch.barrier(
+                    barrier_id=1,
+                    number_of_threads=self.num_mma_warpgroups * cute.arch.THREADS_PER_WARPGROUP,
+                )
+
+                if warp_idx == 0:
+                    gC = cute.local_tile(
+                        tma_tensor_C,
+                        (self.m_block_size, self.n_block_size),
+                        (m_tile, n_tile),
+                    )
+                    bSG_sC, bSG_gC = cute.nvgpu.cpasync.tma_partition(
+                        tma_atom_C,
+                        0,
+                        cute.make_layout(1),
+                        cute.group_modes(sC, 0, 2),
+                        cute.group_modes(gC, 0, 2),
+                    )
+                    cute.copy(tma_atom_C, bSG_sC, bSG_gC)
+                    cute.arch.cp_async_bulk_commit_group()
+
+                tile_idx += grid_dim_x
 
             if warp_idx == 0:
-                gC = cute.local_tile(
-                    tma_tensor_C,
-                    (self.m_block_size, self.n_block_size),
-                    (bidx, bidy),
-                )
-                bSG_sC, bSG_gC = cute.nvgpu.cpasync.tma_partition(
-                    tma_atom_C,
-                    0,
-                    cute.make_layout(1),
-                    cute.group_modes(sC, 0, 2),
-                    cute.group_modes(gC, 0, 2),
-                )
-                cute.copy(tma_atom_C, bSG_sC, bSG_gC)
-                cute.arch.cp_async_bulk_commit_group()
                 cute.arch.cp_async_bulk_wait_group(0)
 
 
