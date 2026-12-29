@@ -21,38 +21,18 @@ class GQAPagedPrefillSm80:
 
     @staticmethod
     @cute.jit
-    def convert_layout_acc_frgA(acc_layout: cute.Layout) -> cute.Layout:
-        # ((2,2), MMA_M, MMA_N) -> ((2,2,2), MMA_M, MMA_N/2)
-        layout = cute.logical_divide(acc_layout, (None, None, 2))
-        return cute.make_layout(
-            (
-                (layout.shape[0][0], layout.shape[0][1], layout.shape[2][0]),
-                layout.shape[1],
-                layout.shape[2][1],
-            ),
-            stride=(
-                (layout.stride[0][0], layout.stride[0][1], layout.stride[2][0]),
-                layout.stride[1],
-                layout.stride[2][1],
-            ),
-        )
-
-    @staticmethod
-    @cute.jit
     def make_acc_tensor_mn_view(acc: cute.Tensor) -> cute.Tensor:
         # ((2, 2), MMA_M, MMA_N) -> ((2, MMA_M), (2, MMA_N))
         acc_layout = acc.layout
-        acc_layout_mn = cute.make_layout(
-            (
-                (acc_layout.shape[0][1], acc_layout.shape[1]),
-                (acc_layout.shape[0][0], acc_layout.shape[2]),
-            ),
-            stride=(
-                (acc_layout.stride[0][1], acc_layout.stride[1]),
-                (acc_layout.stride[0][0], acc_layout.stride[2]),
+        return cute.make_tensor(
+            acc.iterator,
+            cute.make_layout(
+                (
+                    cute.make_layout((acc_layout[0][1], acc_layout[1])),
+                    cute.make_layout((acc_layout[0][0], acc_layout[2])),
+                )
             ),
         )
-        return cute.make_tensor(acc.iterator, acc_layout_mn)
 
     @staticmethod
     @cute.jit
@@ -315,7 +295,12 @@ class GQAPagedPrefillSm80:
         tScS = thr_mma.partition_C(cS)
         tScS_mn = self.make_acc_tensor_mn_view(tScS)
         rP = cute.make_fragment_like(acc_S, dtype)
-        tOrP = cute.make_tensor(rP.iterator, self.convert_layout_acc_frgA(rP.layout))
+        tOrP = cute.make_tensor(
+            rP.iterator,
+            thr_mma.make_fragment_A(
+                thr_mma.partition_shape_A((self.m_block_size, self.n_block_size))
+            ).layout,
+        )
         tOsVt = thr_mma.partition_B(sVt)
         tOrVt = thr_mma.make_fragment_B(tOsVt)
         acc_O = thr_mma.make_fragment_C(thr_mma.partition_C(gO))
@@ -515,47 +500,20 @@ class GQAPagedPrefillSm90:
 
     @staticmethod
     @cute.jit
-    def convert_layout_acc_frgA(acc_layout: cute.Layout) -> cute.Layout:
-        # ((2, 2, N/8), MMA_M, 1) -> ((2, 2, 2), MMA_M, N/16)
-        return cute.make_layout(
-            (
-                (acc_layout.shape[0][0], acc_layout.shape[0][1], 2),
-                acc_layout.shape[1],
-                acc_layout.shape[0][2] // 2,
-            ),
-            stride=(
-                (
-                    acc_layout.stride[0][0],
-                    acc_layout.stride[0][1],
-                    acc_layout.stride[0][2],
-                ),
-                acc_layout.stride[1],
-                acc_layout.stride[0][2] * 2,
-            ),
-        )
-
-    @staticmethod
-    @cute.jit
     def make_acc_tensor_mn_view(acc: cute.Tensor) -> cute.Tensor:
-        # ((2, 2, N/8), MMA_M, MMA_N) -> ((2, MMA_M), ((2, N/8), MMA_N))
+        # ((2, 2, V), MMA_M, MMA_N) -> ((2, MMA_M), ((2, V), MMA_N))
         acc_layout = acc.layout
-        acc_layout_mn = cute.make_layout(
-            (
-                (acc_layout.shape[0][1], acc_layout.shape[1]),
+        return cute.make_tensor(
+            acc.iterator,
+            cute.make_layout(
                 (
-                    (acc_layout.shape[0][0], acc_layout.shape[0][2]),
-                    acc_layout.shape[2],
-                ),
-            ),
-            stride=(
-                (acc_layout.stride[0][1], acc_layout.stride[1]),
-                (
-                    (acc_layout.stride[0][0], acc_layout.stride[0][2]),
-                    acc_layout.stride[2],
-                ),
+                    cute.make_layout((acc_layout[0][1], acc_layout[1])),
+                    cute.make_layout(
+                        (cute.make_layout((acc_layout[0][0], acc_layout[0][2])), acc_layout[2])
+                    ),
+                )
             ),
         )
-        return cute.make_tensor(acc.iterator, acc_layout_mn)
 
     @staticmethod
     @cute.jit
@@ -921,7 +879,9 @@ class GQAPagedPrefillSm90:
             rP = cute.make_fragment_like(acc_S, dtype)
             tOrP = cute.make_tensor(
                 rP.iterator,
-                self.convert_layout_acc_frgA(rP.layout),
+                thr_mma_PV.make_fragment_A(
+                    thr_mma_PV.partition_shape_A((self.m_block_size, self.n_block_size))
+                ).layout,
             )
             tOsVt = thr_mma_PV.partition_B(sVt)
             tOrVt = thr_mma_PV.make_fragment_B(tOsVt)
@@ -995,8 +955,7 @@ class GQAPagedPrefillSm90:
                     )
                     acc_S_mn[r, None] = p
                     row_sum[r] = p.reduce(cute.ReductionOp.ADD, row_sum[r] * row_scale, 0)
-                    if n_block > 0:
-                        acc_O_mn[r, None] = acc_O_mn[r, None].load() * row_scale
+                    acc_O_mn[r, None] = acc_O_mn[r, None].load() * row_scale
 
                 rP.store(acc_S.load().to(dtype))
 
