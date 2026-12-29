@@ -2,13 +2,14 @@
 import ctypes
 
 import torch
-from core.challenge_base import ChallengeBase, OutTensor, RandnTensor
+from core.challenge_base import ChallengeBase, OutTensor
 
 
 class Challenge(ChallengeBase):
-    name = "DeepSeek FP8 Sparse Attention Indexer"
-    atol = 0.0
-    rtol = 0.0
+    name = "DeepSeek FP8 Paged MQA Logits"
+    atol = 1e-2
+    rtol = 1e-2
+    required_matched_ratio = 1.0
     num_gpus = 1
     access_tier = "free"
 
@@ -20,7 +21,7 @@ class Challenge(ChallengeBase):
         weights,
         seq_lens,
         block_table,
-        topk_indices,
+        logits,
         batch_size,
         num_pages,
         max_num_pages,
@@ -30,7 +31,7 @@ class Challenge(ChallengeBase):
         page_size = 64
         kv_cache_num_heads = 1
         head_dim_with_scale = 132
-        topk = 2048
+        max_seq_len = max_num_pages * page_size
         assert q_index_fp8.shape == (batch_size, num_index_heads, index_head_dim)
         assert q_index_fp8.dtype == torch.float8_e4m3fn
         assert k_index_cache_fp8.shape == (
@@ -46,12 +47,12 @@ class Challenge(ChallengeBase):
         assert seq_lens.dtype == torch.int32
         assert block_table.shape == (batch_size, max_num_pages)
         assert block_table.dtype == torch.int32
-        assert topk_indices.shape == (batch_size, topk)
-        assert topk_indices.dtype == torch.int32
+        assert logits.shape == (batch_size, max_seq_len)
+        assert logits.dtype == torch.float32
 
         q = q_index_fp8.to(torch.float32)
         K_all = self._dequant_fp8_kv_cache(k_index_cache_fp8)
-        topk_indices.fill_(-1)
+        logits.fill_(float("-inf"))
         for b in range(batch_size):
             seq_len = int(seq_lens[b].item())
             if seq_len == 0:
@@ -65,14 +66,7 @@ class Challenge(ChallengeBase):
             scores_relu = torch.relu(scores)
             w = weights[b]
             weighted_scores = scores_relu * w[:, None]
-            final_scores = weighted_scores.sum(dim=0)
-            actual_topk = min(topk, seq_len)
-            topk_idx = final_scores.argsort(descending=True, stable=True)[:actual_topk]
-            page_idx_per_token = topk_idx // page_size
-            offset_per_token = topk_idx % page_size
-            global_page_idx = page_indices[page_idx_per_token]
-            topk_tokens = global_page_idx * page_size + offset_per_token
-            topk_indices[b, :actual_topk] = topk_tokens.to(torch.int32)
+            logits[b, :seq_len] = weighted_scores.sum(dim=0)
 
     def _dequant_fp8_kv_cache(self, k_index_cache_fp8):
         k_index_cache_fp8 = k_index_cache_fp8.view(torch.uint8)
@@ -93,55 +87,11 @@ class Challenge(ChallengeBase):
             "weights": (ctypes.POINTER(ctypes.c_float), "in"),
             "seq_lens": (ctypes.POINTER(ctypes.c_int32), "in"),
             "block_table": (ctypes.POINTER(ctypes.c_int32), "in"),
-            "topk_indices": (ctypes.POINTER(ctypes.c_int32), "out"),
+            "logits": (ctypes.POINTER(ctypes.c_float), "out"),
             "batch_size": (ctypes.c_int32, "in"),
             "num_pages": (ctypes.c_int32, "in"),
             "max_num_pages": (ctypes.c_int32, "in"),
         }
-
-    def verify_outputs(self, case, expected, actual):
-        exp = expected.get("topk_indices")
-        act = actual.get("topk_indices")
-        if isinstance(act, (list, tuple)) and len(act) == 1:
-            act = act[0]
-        if not (isinstance(exp, torch.Tensor) and isinstance(act, torch.Tensor)):
-            return False, ["topk_indices: expected torch.Tensor output"]
-        if exp.shape != act.shape or exp.dtype != act.dtype:
-            return False, [
-                f"topk_indices: shape/dtype mismatch expected=({tuple(exp.shape)}, {exp.dtype}) "
-                f"actual=({tuple(act.shape)}, {act.dtype})"
-            ]
-        batch_size = int(case["batch_size"])
-        max_slot = int(case["num_pages"]) * 64
-        seq_lens = case["seq_lens"].tolist()
-        exp_cpu = exp.cpu().tolist()
-        act_cpu = act.cpu().tolist()
-        total_match = 0
-        total_count = 0
-        for b in range(batch_size):
-            actual_topk = min(2048, int(seq_lens[b]))
-            ref_set = set(exp_cpu[b][:actual_topk]) - {-1}
-            act_valid = [x for x in act_cpu[b] if x != -1]
-            if len(act_valid) != len(ref_set):
-                return False, [
-                    f"topk_indices: batch {b} expected {len(ref_set)} valid indices and "
-                    f"{2048 - len(ref_set)} padding (-1), got {len(act_valid)} valid indices"
-                ]
-            act_set = set(act_valid)
-            if len(act_set) != len(act_valid):
-                return False, [f"topk_indices: batch {b} contains duplicate token indices"]
-            if any(x < 0 or x >= max_slot for x in act_set):
-                return False, [
-                    f"topk_indices: batch {b} contains out-of-range token index (valid [0, {max_slot}))"
-                ]
-            total_match += len(ref_set & act_set)
-            total_count += len(ref_set)
-        recall = total_match / total_count if total_count > 0 else 1.0
-        if recall < 0.99:
-            return False, [
-                f"topk_indices: set recall {recall:.4f} ({total_match}/{total_count}) < 0.99"
-            ]
-        return True, []
 
     def _dense_input(self, shape, dtype, example):
         if example:
@@ -155,7 +105,7 @@ class Challenge(ChallengeBase):
         index_head_dim = 128
         page_size = 64
         head_dim_with_scale = 132
-        topk = 2048
+        max_seq_len = max_num_pages * page_size
         keys = torch.empty(
             (num_pages, page_size * head_dim_with_scale), device=device, dtype=torch.uint8
         )
@@ -180,14 +130,14 @@ class Challenge(ChallengeBase):
         weights = (
             torch.rand((batch_size, num_index_heads), device=device, dtype=torch.float32) + 0.125
         )
-        topk_indices = OutTensor((batch_size, topk), dtype="int32")
+        logits = OutTensor((batch_size, max_seq_len), dtype="float32")
         return {
             "q_index_fp8": q_index_fp8,
             "k_index_cache_fp8": k_index_cache_fp8,
             "weights": weights,
             "seq_lens": seq_lens,
             "block_table": block_table,
-            "topk_indices": topk_indices,
+            "logits": logits,
             "batch_size": batch_size,
             "num_pages": num_pages,
             "max_num_pages": max_num_pages,

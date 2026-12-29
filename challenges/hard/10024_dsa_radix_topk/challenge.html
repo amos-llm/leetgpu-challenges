@@ -1,0 +1,27 @@
+<p>DeepSeek Sparse Attention (DSA) Radix Top-K selector. Selects the highest-scoring tokens per batch element from paged indexer logits and maps them to physical KV-cache token IDs.</p>
+
+<h2>Implementation Requirements</h2>
+<p>For each batch element <code>b</code>, select the <code>min(2048, seq_lens[b])</code> logical tokens in <code>[0, seq_lens[b])</code> with the highest values in <code>logits[b]</code>. Translate each selected logical index <code>t</code> to its physical token ID <code>block_table[b, t // 64] &times; 64 + (t % 64)</code> and write them into <code>topk_indices[b]</code> (order among the selected tokens does not matter). Fill unused slots with &minus;1. Correctness is verified by set recall (&ge; 99%) against the FP32 reference.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>logits</code> float32 <code>[batch_size, max_num_pages &times; page_size]</code>. Per-token indexer logits for each batch element, with <code>-&infin;</code> at padding positions <code>&ge; seq_lens[b]</code>.</li>
+  <li><code>seq_lens</code> int32 <code>[batch_size]</code>. Sequence lengths for each batch element.</li>
+  <li><code>block_table</code> int32 <code>[batch_size, max_num_pages]</code>. Page-level block table mapping logical pages to physical page indices.</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>topk_indices</code> int32 <code>[batch_size, topk]</code>. Top-K physical token IDs for each batch element. Values of &minus;1 indicate padding.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>batch_size</code> = 1, <code>num_pages</code> = 11,923, <code>max_num_pages</code> = 1. Selects all 64 valid physical token IDs and fills the remaining 1,984 slots with &minus;1.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>page_size</code> = 64.</li>
+  <li><code>topk</code> = 2,048.</li>
+  <li>Performance is measured with <code>batch_size</code> = 31, <code>num_pages</code> = 11,923, <code>max_num_pages</code> = 43.</li>
+</ul>

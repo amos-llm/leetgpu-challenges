@@ -1,0 +1,32 @@
+<p>DeepSeek FP8 Paged MQA Logits scorer from the DeepSeek Sparse Attention (DSA) Lightning Indexer. Computes per-token weighted ReLU attention logits against a paged FP8 key cache.</p>
+
+<h2>Implementation Requirements</h2>
+<p>Unpack the per-page FP8 key bytes and per-token FP32 scale bytes from <code>k_index_cache_fp8</code>. For each batch element <code>b</code> and each valid logical token <code>t &lt; seq_lens[b]</code>, compute the dot products across all 64 query heads, apply ReLU, weight by <code>weights[b]</code>, and sum across heads into <code>logits[b, t]</code>. Fill padding positions <code>seq_lens[b] &le; t &lt; max_num_pages &times; 64</code> with <code>-&infin;</code>.</p>
+<p>Keep the <code>solve</code> signature and write every output buffer. In JAX, return the outputs in the listed order. Do not call external kernel libraries.</p>
+
+<h2>Inputs</h2>
+<ul>
+  <li><code>q_index_fp8</code> float8_e4m3fn <code>[batch_size, num_index_heads, index_head_dim]</code>. FP8 quantized query tensor for indexing.</li>
+  <li><code>k_index_cache_fp8</code> int8 <code>[num_pages, page_size, kv_cache_num_heads, head_dim_with_scale]</code>. FP8 quantized key index cache with embedded scale factors (deep_gemm format). Memory layout per page: all FP8 values first (<code>page_size &times; 128</code> bytes), then all FP32 scale factors (<code>page_size &times; 4</code> bytes). Reshaped to <code>[num_pages, page_size, 1, 132]</code>.</li>
+  <li><code>weights</code> float32 <code>[batch_size, num_index_heads]</code>. Learned per-head weights for combining ReLU dot products.</li>
+  <li><code>seq_lens</code> int32 <code>[batch_size]</code>. Sequence lengths for each batch element.</li>
+  <li><code>block_table</code> int32 <code>[batch_size, max_num_pages]</code>. Page-level block table mapping logical pages to physical page indices.</li>
+</ul>
+
+<h2>Outputs</h2>
+<ul>
+  <li><code>logits</code> float32 <code>[batch_size, max_num_pages &times; page_size]</code>. Per-token indexer logits for each batch element, with <code>-&infin;</code> for positions <code>&ge; seq_lens[b]</code>.</li>
+</ul>
+
+<h2>Example</h2>
+<p>Use <code>batch_size</code> = 1, <code>num_pages</code> = 11,923, <code>max_num_pages</code> = 1. Produces 64 FP32 logits in <code>logits[0, :64]</code>.</p>
+
+<h2>Constraints</h2>
+<ul>
+  <li><code>num_index_heads</code> = 64.</li>
+  <li><code>index_head_dim</code> = 128.</li>
+  <li><code>page_size</code> = 64.</li>
+  <li><code>kv_cache_num_heads</code> = 1.</li>
+  <li><code>head_dim_with_scale</code> = 132.</li>
+  <li>Performance is measured with <code>batch_size</code> = 31, <code>num_pages</code> = 11,923, <code>max_num_pages</code> = 43.</li>
+</ul>

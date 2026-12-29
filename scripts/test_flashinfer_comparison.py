@@ -44,7 +44,7 @@ class FlashInferComparisonTest(unittest.TestCase):
         repo = Path(__file__).resolve().parent.parent
         sys.path.insert(0, str(repo / "challenges"))
         spec = importlib.util.spec_from_file_location(
-            "dsa_indexer_mod", repo / "challenges/hard/10004_dsa_topk_indexer/challenge.py"
+            "dsa_radix_topk_mod", repo / "challenges/hard/10024_dsa_radix_topk/challenge.py"
         )
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
