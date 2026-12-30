@@ -1,4 +1,4 @@
-<p>DeepSeek Sparse Attention (DSA) Radix Top-K selector. Selects the highest-scoring tokens per batch element from paged indexer logits and maps them to physical KV-cache token IDs.</p>
+<p>DeepSeek Sparse Attention (DSA) Paged Top-K selector. Selects the highest-scoring tokens per batch element from paged indexer logits and maps them to physical KV-cache token IDs.</p>
 
 <h2>Implementation Requirements</h2>
 <p>For each batch element <code>b</code>, select the <code>min(2048, seq_lens[b])</code> logical tokens in <code>[0, seq_lens[b])</code> with the highest values in <code>logits[b]</code>. Translate each selected logical index <code>t</code> to its physical token ID <code>block_table[b, t // 64] &times; 64 + (t % 64)</code> and write them into <code>topk_indices[b]</code> (order among the selected tokens does not matter). Fill unused slots with &minus;1. Correctness is verified by set recall (&ge; 99%) against the FP32 reference.</p>

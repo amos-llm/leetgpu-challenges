@@ -6,7 +6,7 @@ from core.challenge_base import ChallengeBase, OutTensor
 
 
 class Challenge(ChallengeBase):
-    name = "DeepSeek DSA Radix Top-K"
+    name = "DeepSeek Sparse Attention Paged Top-K"
     atol = 0.0
     rtol = 0.0
     num_gpus = 1
